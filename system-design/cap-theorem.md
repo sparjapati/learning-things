@@ -171,10 +171,12 @@ So a globally-replicated database configured for strong consistency makes **ever
 
 | Class | During a partition | Normally | Example systems |
 | --- | --- | --- | --- |
-| **PC/EC** | Consistency | Consistency | HBase, VoltDB, BigTable — consistent always, latency is the price |
+| **PC/EC** | Consistency | Consistency | HBase, VoltDB, BigTable, MongoDB 5.0+ in its default configuration (`w: majority`) — consistent always, latency is the price |
 | **PA/EL** | Availability | Latency | Cassandra, Riak, DynamoDB in its default mode — fast and available, eventually consistent |
-| **PA/EC** | Availability | Consistency | MongoDB in its default configuration — normally waits for consistency, favours availability when split |
+| **PA/EC** | Availability | Consistency | Hazelcast IMDG; MongoDB before 5.0 (default `w: 1`) — normally waits for consistency, favours availability when split |
 | **PC/EL** | Consistency | Latency | Rare. PNUTS (Yahoo) is the classic example |
+
+MongoDB moved classes when its defaults changed. Abadi's original PACELC paper (2012) put it in PA/EC: with the old `w: 1` default, a primary acknowledged writes alone, and a primary cut off from the majority could keep acknowledging writes that were rolled back after failover, so availability won. Since 5.0 the default is `w: majority` and a primary that loses the majority steps down, which makes the default configuration PC/EC (and CP in the table above).
 
 Note that CP/AP is only half a description. Two databases can both be "CP" and behave completely differently day to day, because one waits for a global quorum on every write and the other doesn't.
 
