@@ -535,6 +535,23 @@ That's why the outbox is honestly described as *at-least-once*, and why Chapters
 
 # Chapter 8: How to Decide
 
+## Consistency model: what 2PC and Sagas each actually give you
+
+A useful one-line summary is "2PC for strong consistency, Sagas (choreographed or orchestrated) for eventual consistency". Three refinements make it precise:
+
+| | 2PC | Saga — choreography | Saga — orchestration |
+|---|---|---|---|
+| Atomicity | ✅ Real, all-or-nothing | Semantic: compensations | Semantic: compensations |
+| Isolation | ✅ Locks held until the decision | ❌ Intermediate states visible | ❌ Intermediate states visible |
+| Consistency model | Strong, all-or-nothing | Eventual | Eventual. **Same model as choreography** |
+| What the variant adds | — | Decoupling | Control and visibility: durable saga state, timeouts, ordered compensations |
+
+- **2PC isn't automatically a single consistent snapshot across databases.** Phase-2 COMMIT messages reach participants one after another. A plain MVCC read across both databases at that instant can see `orders` committed and `inventory` not yet. Writers and locking readers are blocked by the held locks, but there's no global snapshot unless the system provides one (Spanner's TrueTime, CockroachDB's HLC timestamps).
+- **Orchestration doesn't make a saga more consistent.** It makes *reaching* the consistent end state more reliable and observable. Every step still commits locally and is visible mid-flight.
+- **"Eventual" is conditional.** It holds only if messages aren't lost (outbox), duplicates don't overshoot (inbox/idempotency), and compensations eventually succeed (retries + escalation). Without those a saga ends up *permanently* inconsistent.
+
+**Real-life analogy.** 2PC is a bank vault that needs two keyholders: it is either open or shut, never half-open (**atomicity**), and both keyholders must wait at the door until both turn their keys (**locks held until the decision**). A saga is a relay race: each runner finishes their leg independently (**local commit**), spectators can see the baton mid-race (**no isolation**), and if a later runner falls, earlier legs can't be un-run, only corrected afterwards (**compensation**). Whether a coach shouts instructions to each runner (**orchestrator**) or each runner just watches for the baton (**choreography**), it's the same race with the baton visibly in transit (**the same eventual consistency**).
+
 ## 2PC or Saga?
 
 | Question to ask | → 2PC / XA | Real-life example (2PC) | → Saga | Real-life example (Saga) |
