@@ -1,7 +1,7 @@
 # Write-Ahead Log (WAL): How Databases Survive a Crash
 
-> "The log is the database. Everything else is a cache of the log."
-> — Jay Kreps, paraphrasing decades of database design
+> "The truth is the log. The database is a cache of a subset of the log."
+> — Pat Helland, *Immutability Changes Everything* (2015)
 >
 > *Once you believe that sentence, replication, backups, CDC and crash recovery all turn out to be the same feature.*
 
@@ -64,7 +64,7 @@ WAL writes the *same data twice* — once to the log, later to the data files �
 | **One `fsync` per commit, not N** | A transaction touching 12 pages still costs one log flush. |
 | **Group commit** | Concurrent transactions committing at the same moment share a single `fsync`. Throughput rises with concurrency because the per-commit cost is *amortised* — 50 transactions can commit for the price of one flush. |
 
-Group commit is why a busy database often shows *better* per-transaction latency than an idle one under the same durability setting: there are more transactions to share each flush with.
+Group commit is why throughput keeps rising with concurrency under the same durability setting while per-commit latency barely moves: each commit still waits for one flush (sometimes the tail of the one already running, then its own), but the flush is shared by everyone waiting. It never makes a commit *faster* than on an idle database; it stops the flush becoming a queue.
 
 ## 2. `fsync`: where durability is actually won or lost
 
@@ -99,7 +99,7 @@ The trade-off is a dial, and both ends hurt:
 | **Frequent** | High — constant page flushing, latency spikes | Short |
 | **Rare** | Low | Long — potentially many minutes of replay |
 
-This is why databases spread checkpoint I/O over time (Postgres `checkpoint_completion_target`) instead of flushing everything at once: an unspread checkpoint shows up as a periodic latency cliff.
+This is why databases spread checkpoint I/O over time (Postgres `checkpoint_completion_target`) instead of flushing everything at once: an unspread checkpoint shows up as a periodic latency cliff. Spreading has a smaller cost of its own: recovery starts from the last *completed* checkpoint, so a crash just before a spread checkpoint finishes replays up to almost two intervals of log.
 
 ## 4. Crash recovery: REDO and UNDO
 
