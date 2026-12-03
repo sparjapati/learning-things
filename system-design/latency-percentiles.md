@@ -42,8 +42,8 @@ The thing to be careful about is that **the rank scales with your sample count, 
 | --- | --- | --- | --- | --- | --- |
 | 100 | 50th | 90th | 95th | **99th** | 100th |
 | 200 | 100th | 180th | 190th | **198th** | 200th |
-| 1,000 | 500th | 900th | 950th | **990th** | 1000th |
-| 10,000 | 5000th | 9000th | 9500th | **9900th** | 9991st |
+| 1,000 | 500th | 900th | 950th | **990th** | 999th |
+| 10,000 | 5000th | 9000th | 9500th | **9900th** | 9990th |
 
 So at n = 1000, p99 is the **990th** item — not the 99th. The 99th item there is roughly p10. It's a percentage of the way through the sorted list, which only coincides with the label's number when you happen to have exactly 100 samples.
 
@@ -80,7 +80,7 @@ Take 1000 real requests:
 Two things worth pausing on:
 
 1. **No single request took 230 ms.** The mean describes nobody. It's an average of a fast group and a catastrophic group, landing in an empty gap between them.
-2. **The mean moved by only ~210 ms** when 20 requests took 8 full seconds — because the mean divides that pain across all 1000. Dilution is exactly what you don't want from a health metric.
+2. **The mean rose only ~160 ms** (from about 70 ms, had those 20 been fast) when 20 requests took 8 full seconds — because the mean divides that pain across all 1000. Dilution is exactly what you don't want from a health metric.
 
 Latency distributions are **right-skewed with a long tail**: bounded below (nothing is faster than the work itself) and unbounded above (a retry, a GC pause, a cold cache can add seconds). The mean and standard deviation are tools for symmetric distributions. Applying them here isn't just imprecise, it's the wrong instrument.
 
