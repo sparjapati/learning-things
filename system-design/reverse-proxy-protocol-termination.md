@@ -13,7 +13,7 @@ Browsers ──HTTPS, HTTP/2 (or HTTP/3)──> Reverse proxy / LB ──HTTP/1.
 
 The edge speaks the fanciest protocol the internet has to offer; the app server speaks the boring one. This looks like a downgrade, and it is — deliberately. This note explains why that's the right default, when to break it, and the gotchas that bite when you set it up.
 
-This is the expanded version of the "practical default" line in [../spring-boot/http-connections-and-tomcat-threading.md](../spring-boot/http-connections-and-tomcat-threading.md), which covers the connection/thread mechanics this note builds on.
+This is the expanded version of the "practical default" line in [http-connections-and-tomcat-threading](../spring-boot/http-connections-and-tomcat-threading.md), which covers the connection/thread mechanics this note builds on.
 
 ## First: "termination" means two separate connections, not one pipe
 
@@ -32,9 +32,9 @@ Because the two sides are independent, the protocol on each side is a **separate
 
 ### Real-life analogy: an international shipping port
 
-Cargo crosses the ocean in huge sealed containers on one enormous ship — expensive to load, efficient over 10,000 km, and everything is bundled together. At the port, containers are opened, inspected, and the goods go onward on ordinary local trucks — one delivery per truck, on short roads, using the same trucks over and over.
+Cargo crosses the ocean sealed in containers (**TLS encryption**), many shipments packed onto one enormous ship (**HTTP/2 multiplexing many requests over one connection**) — expensive to load, but efficient across 10,000 km of open sea (**the slow, lossy, high-latency public internet**). At the port (**the reverse proxy**), containers are opened and inspected (**TLS terminated, HTTP parsed**), and the goods go onward on ordinary local trucks (**plain HTTP/1.1 to the app servers**), one delivery per truck (**one request at a time per connection**), on short roads (**a sub-millisecond LAN**), using the same few trucks over and over (**the backend keep-alive pool**).
 
-Nobody sails the freighter up the local street, and nobody drives a truck across the Atlantic. **The long, hostile, high-latency leg and the short, friendly, local leg want different vehicles.** The port is the reverse proxy; the sealed container is TLS + HTTP/2 multiplexing; the reused local trucks are the backend keep-alive pool.
+Nobody sails the freighter up the local street, and nobody drives a truck across the Atlantic: **the long, hostile leg and the short, friendly leg want different vehicles.**
 
 ## Why HTTP/2 (and TLS) belong at the edge
 
@@ -85,10 +85,10 @@ Terminating at the edge means the app no longer sees the real client or the real
 | App sees the proxy's IP as the client IP | Rate limiting, audit logs, geo-IP all show one IP | Proxy sets `X-Forwarded-For`; app trusts it via `server.forward-headers-strategy=framework` (or `native` for Tomcat's `RemoteIpValve`) |
 | App thinks the request was plain HTTP | Redirect loops, `http://` links in generated URLs/emails, cookies missing `Secure` | Proxy sets `X-Forwarded-Proto: https`; same `forward-headers-strategy` setting makes Spring honour it |
 | **NGINX defaults to HTTP/1.0 upstream** | No backend keep-alive at all — a new TCP connection *per request*, quietly | `proxy_http_version 1.1;` **and** `proxy_set_header Connection "";` plus a `keepalive` count in the `upstream` block |
-| Never trust forwarded headers from the internet | Client spoofs `X-Forwarded-For` and bypasses IP rules | Only enable forwarded-header handling when a proxy you control is definitely in front, and have it overwrite (not append to) client-supplied values |
+| Never trust forwarded headers from the internet | Client spoofs `X-Forwarded-For` and bypasses IP rules | Only enable forwarded-header handling when a proxy you control is definitely in front. The **outermost** proxy overwrites the header with the address it saw (`$remote_addr`); inner proxies append (`$proxy_add_x_forwarded_for`) |
 | Two layers of timeouts and body limits | Mysterious 413/504 that don't match the app's config | Align `proxy_read_timeout` / `client_max_body_size` with the app's equivalents |
 | WebSocket / SSE | Connection upgrade fails, or SSE arrives in one lump at the end | Forward `Upgrade`/`Connection` headers; disable `proxy_buffering` for SSE |
-| HTTP/3 (QUIC/UDP) | Servlet containers have no HTTP/3 support | Edge-only, by definition — nothing to do in the app |
+| HTTP/3 (QUIC/UDP) | Tomcat has no HTTP/3 support (Jetty does, but rarely needs to) | Terminate it at the edge — nothing to do in the app |
 
 ### Config shape
 
@@ -101,7 +101,7 @@ server {
         proxy_pass http://app_upstream;
         proxy_http_version 1.1;           # without this: HTTP/1.0, zero keep-alive
         proxy_set_header Connection "";   # strip the hop-by-hop header so the pool is reused
-        proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-For   $remote_addr;   # the edge: overwrite, so a client can't forge it
         proxy_set_header X-Forwarded-Proto $scheme;
         proxy_set_header Host             $host;
     }
@@ -125,8 +125,8 @@ server.tomcat.threads.max=200               # concurrency that matters: worker t
 
 | Question | Terminate at the edge (HTTP/1.1 to app) | Real-life example (terminate) | End-to-end HTTP/2 | Real-life example (end-to-end) |
 |---|---|---|---|---|
-| Is the client a **browser on the public internet**? | Yes — this is the default | A Spring Boot API behind NGINX/CloudFront serving a React SPA | Unnecessary — the browser never sees the backend hop | N/A |
-| Are you serving **gRPC**? | Not possible — gRPC requires HTTP/2 all the way | N/A | Required by the spec | An Envoy/Ingress passing gRPC through to a gRPC service |
+| Is the client a **browser on the public internet**? | Yes — this is the default | A Spring Boot API behind NGINX/CloudFront serving a React SPA | Only when there's no proxy at all, so the browser reaches the app directly | A small internal tool served straight from Spring Boot with `server.http2.enabled=true` and its own certificate |
+| Are you serving **gRPC**? | Not possible — gRPC requires HTTP/2 all the way | A REST/JSON API with no gRPC services behind it | Required by the spec | An Envoy/Ingress passing gRPC through to a gRPC service |
 | Does the backend hop cross a **slow or public network**? | No — LAN, sub-ms RTT, multiplexing gains ≈ 0 | App servers in the same VPC/availability zone as the LB | Yes — treat it like an edge hop | Cross-region call over the internet, or a third-party API you call over HTTPS |
 | Is your backend balanced by a **connection-level (L4) balancer**? | Yes — many short connections spread evenly | An AWS NLB or plain `iptables`/DNS round-robin in front of app instances | Dangerous — one long connection pins traffic to one instance | Only with an L7, per-request balancer (Envoy, NGINX, Istio sidecars) |
 | Do you need **long-lived streaming** between services? | Awkward — HTTP/1.1 gives you one stream per connection | Ordinary request/response REST calls | Fits well — many concurrent streams per connection | A service mesh streaming telemetry, or bidirectional gRPC streams |
@@ -146,9 +146,9 @@ server.tomcat.threads.max=200               # concurrency that matters: worker t
 
 ## See also
 
-- [../spring-boot/http-connections-and-tomcat-threading.md](../spring-boot/http-connections-and-tomcat-threading.md) — TCP/TLS keep-alive, HTTP/2 streams and frames, and Tomcat's poller/worker thread model behind the proxy.
-- [http-protocol-versions.md](http-protocol-versions.md) — what HTTP/1.0, 1.1, 2 and 3 each changed, if you want the protocol detail behind the termination decision.
-- [load-balancing-l4-vs-l7.md](load-balancing-l4-vs-l7.md) — what "L4" and "L7" mean in the checklist above, and how each layer balances traffic across app instances.
-- [caching-fundamentals.md](caching-fundamentals.md) — the reverse proxy is also a cache layer in the same request path.
-- [thundering-herd-problem.md](thundering-herd-problem.md) — `proxy_cache_lock`, the edge's single-flight mechanism.
+- [http-connections-and-tomcat-threading](../spring-boot/http-connections-and-tomcat-threading.md) — TCP/TLS keep-alive, HTTP/2 streams and frames, and Tomcat's poller/worker thread model behind the proxy.
+- [http-protocol-versions](http-protocol-versions.md) — what HTTP/1.0, 1.1, 2 and 3 each changed, if you want the protocol detail behind the termination decision.
+- [load-balancing-l4-vs-l7](load-balancing-l4-vs-l7.md) — what "L4" and "L7" mean in the checklist above, and how each layer balances traffic across app instances.
+- [caching-fundamentals](caching-fundamentals.md) — the reverse proxy is also a cache layer in the same request path.
+- [thundering-herd-problem](thundering-herd-problem.md) — `proxy_cache_lock`, the edge's single-flight mechanism.
 - [forward-proxy-reverse-proxy-vpn](forward-proxy-reverse-proxy-vpn.md) — where a reverse proxy sits relative to a *forward* proxy and a VPN, and why the same software fills opposite roles depending on whose agent it is.
