@@ -73,7 +73,7 @@ CONNECT api.example.com:443 HTTP/1.1
 → TLS is negotiated end-to-end between client and origin, THROUGH the proxy
 ```
 
-The proxy therefore sees **the hostname** (from the `CONNECT` line, and from TLS SNI) and the byte volume — **but not the content**. That's why corporate filtering can block a domain but not inspect the request body.
+The proxy therefore sees **the hostname** (from the `CONNECT` line, and usually from the TLS SNI too) and the byte volume — **but not the content**. Encrypted Client Hello (ECH) can hide the SNI from network observers, but it can't hide the `CONNECT` line, which the client sends to the proxy in the clear. That's why corporate filtering can block a domain but not inspect the request body.
 
 Unless, that is, the organisation installs its **own root CA** on every machine. Then the proxy can terminate TLS, decrypt, inspect, and re-encrypt with a certificate it mints itself — a sanctioned man-in-the-middle. This is exactly how `mitmproxy` and Charles Proxy work for debugging, and exactly why corporate laptops trust a certificate you've never heard of.
 
@@ -95,8 +95,6 @@ java -Dhttp.proxyHost=proxy.corp.internal -Dhttp.proxyPort=8080 \
 
 ```kotlin
 // Per-client proxy configuration, when a JVM-wide system property is too blunt.
-private val proxy = Proxy(Proxy.Type.HTTP, InetSocketAddress("proxy.corp.internal", 8080))
-
 val httpClient: HttpClient = HttpClient.newBuilder()
     .proxy(ProxySelector.of(InetSocketAddress("proxy.corp.internal", 8080)))
     .connectTimeout(Duration.ofSeconds(10))
@@ -232,7 +230,7 @@ They only split apart at scale or across trust boundaries:
 | --- | --- | --- | --- |
 | **Acts on behalf of** | The client | The server | The whole machine |
 | **Who configures it** | The client | The server operator | The client (and the network operator) |
-| **Who knows it exists** | The client (server doesn't) | The server (client doesn't) | Both ends, by design |
+| **Who knows it exists** | The client (server doesn't) | The server (client doesn't) | Your machine and the VPN gateway; destination servers just see the gateway's IP |
 | **Layer** | 7 (or 4 via `CONNECT`) | 7 (or 4) | 3 (IP) |
 | **Scope** | Configured apps only | All traffic to that origin | Every app on the device |
 | **Hides** | The client from the server | The servers from the client | Traffic from the local network |
@@ -252,9 +250,9 @@ They only split apart at scale or across trust boundaries:
 |---|---|---|---|---|---|---|
 | Whose behaviour are you controlling? | Outbound clients you own | Restricting which external APIs production servers may call | Inbound traffic to services you own | Terminating TLS and routing `/api` vs `/static` | A whole device's network position | A laptop needing to reach an internal database |
 | Does it need to cover *every* protocol, not just HTTP? | No | Web and API traffic | No | HTTP(S) services | **Yes** | SSH, JDBC, SMB, internal DNS all at once |
-| Should the far end see the real client IP? | No — that's the point | Egress via one auditable IP | Yes, via `X-Forwarded-For` | Logging and rate limiting per user | Depends on gateway NAT | — |
+| Should the far end see the real client IP? | No — that's the point | Egress via one auditable IP | Yes, via `X-Forwarded-For` | Logging and rate limiting per user | No: it sees the gateway's IP | A remote employee's requests to a SaaS tool arriving from the office's allow-listed address |
 | Are you hiding clients or hiding servers? | Hiding clients | Corporate egress | Hiding servers | Not publishing backend addresses | Neither — joining networks | Branch-office link |
-| Is per-request identity enough, or is network access needed? | — | — | **Per-request identity** — prefer an identity-aware proxy | Internal dashboards behind SSO | Genuine network-level access | Legacy systems with no auth of their own |
+| Is per-request identity enough, or is network access needed? | Neither: it controls where clients go, not who reaches you | Blocking staff laptops from uploading to personal file-sharing sites | **Per-request identity** — prefer an identity-aware proxy | Internal dashboards behind SSO | Genuine network-level access | Legacy systems with no auth of their own |
 
 ### Do we still need a VPN for this?
 
