@@ -52,7 +52,7 @@ This is the whole failure-detection mechanism, and the important consequence is:
 
 A client can set a **watch** on a znode: "tell me when this changes." Three properties that trip people up:
 
-1. **One-shot.** A watch fires once, then you must re-register it.
+1. **One-shot (classically).** A standard watch fires once, then you must re-register it. Since ZooKeeper 3.6, `addWatch` can also set **persistent** (optionally recursive) watches that keep firing, but they still only tell you that something changed.
 2. **It tells you *that* something changed, not *what*.** You re-read to find out.
 3. **There is a gap** between the notification and your re-read, in which the value can change again. Watches are a hint to go look, not an event log.
 
@@ -140,8 +140,11 @@ Majority side (3 nodes)          Minority side (2 nodes)
 ├── has quorum                   ├── no quorum
 ├── elects or keeps a leader     ├── cannot elect a leader
 ├── accepts writes               ├── REFUSES writes
-└── sessions stay alive          └── sessions EXPIRE
+└── sessions stay alive          └── servers stop serving; clients must reconnect
+                                     to a majority server or their sessions EXPIRE
 ```
+
+A client stranded with the minority servers loses its connection. If it can reach a majority-side server before its session timeout, it reconnects and keeps its session (and its ephemeral nodes); if it can't, the majority side expires the session and deletes them.
 
 The minority side doesn't guess, and doesn't serve stale leadership — it **stops**. This is CP in [cap-theorem](cap-theorem.md) made concrete: consistency preserved, availability sacrificed on the losing side.
 
@@ -199,12 +202,12 @@ The last one is a design principle worth taking seriously: use it to *decide* th
 
 | System | Use |
 | --- | --- |
-| **Kafka** (pre-2.8) | Broker membership, controller election, topic metadata |
+| **Kafka** (before KRaft) | Broker membership, controller election, topic metadata |
 | **HBase** | Master election, region-server membership |
 | **Hadoop / YARN** | NameNode and ResourceManager HA |
 | **Solr, Druid, Flink, Vitess** | Cluster topology and coordination |
 
-**Worth knowing:** Kafka has moved *off* ZooKeeper to **KRaft**, its own built-in Raft quorum, removing the external dependency entirely. That's the modern trend — systems embedding a consensus module rather than operating a separate ensemble.
+**Worth knowing:** Kafka has moved *off* ZooKeeper to **KRaft**, its own built-in Raft quorum: introduced in 2.8, production-ready in 3.3, and the only option from Kafka 4.0, which removed ZooKeeper support entirely. That's the modern trend — systems embedding a consensus module rather than operating a separate ensemble.
 
 ### Alternatives
 
@@ -234,8 +237,8 @@ The last one is a design principle worth taking seriously: use it to *decide* th
 |---|---|---|---|---|---|---|
 | What does your stack already run? | JVM ecosystem tools | An HBase/Solr/Flink platform where it's already deployed | Kubernetes-native | A k8s operator needing leader election — etcd is already there | Multi-datacenter service mesh | Service discovery across VMs and datacenters |
 | Do you need service discovery with health checks and DNS? | Build it from recipes | Ephemeral nodes under `/services` | Basic, via leases | Simple registration | Yes, built in | Registering services with health-check endpoints |
-| Do you want to run a separate cluster at all? | Accepted | An existing ensemble with ops experience | Accepted | Managed by the platform | Accepted | — |
-| Building a **new** distributed system? | Probably not | — | Maybe | — | Maybe | Or embed Raft directly, as Kafka did with KRaft |
+| Do you want to run a separate cluster at all? | Accepted | An existing ensemble with ops experience | Accepted | Managed by the platform | Accepted | A team already running Consul agents on every VM for discovery |
+| Building a **new** distributed system? | Probably not | Kafka itself moved off it, to KRaft | Maybe, as an external dependency | Early Kubernetes-ecosystem tools that store their state in etcd | Rarely | Embedding a Raft library (as KRaft and CockroachDB do) usually beats any external service |
 
 ## Common mistakes
 
