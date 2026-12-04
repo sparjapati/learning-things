@@ -44,7 +44,7 @@ After that `101`, **the connection is no longer HTTP.** The same TCP (and TLS) c
 
 The server takes the client's `Sec-WebSocket-Key`, appends the fixed GUID `258EAFA5-E914-47DA-95CA-C5AB0DC85B11`, SHA-1 hashes it, and base64-encodes the result.
 
-This proves nothing about security — the GUID is public. Its job is to prove the server **actually understands WebSocket** rather than being a naive server or cache that echoed the request back. Without it, an attacker could trick an intermediary into treating attacker-controlled bytes as a cached HTTP response. It's an anti-confusion check, not authentication.
+This proves nothing about security — the GUID is public. Its job is to prove that the `101` came from a server that **read this particular handshake and understands WebSocket**: not a plain HTTP server that ignored the `Upgrade` header, and not a cache replaying an old response (the key is random per connection, so an old answer won't match). Browsers also forbid scripts from setting `Sec-` headers, so a page can't use `fetch` or a form to fake a handshake against a WebSocket server. It's an anti-confusion check, not authentication.
 
 ### Why client frames are masked
 
@@ -60,12 +60,17 @@ After the handshake, data moves as frames with a 2–14 byte header:
 
 | Opcode | Meaning |
 | --- | --- |
+| `0x0` | Continuation of a fragmented message |
 | `0x1` | Text frame (UTF-8) |
 | `0x2` | Binary frame |
 | `0x8` | Close |
 | `0x9` / `0xA` | **Ping / Pong** — heartbeats |
 
 Ping/pong matters more than it sounds: **idle TCP connections get killed** by load balancers, NAT gateways and proxies, typically after 30–120 seconds of silence. A periodic ping keeps the connection alive and detects a peer that has vanished without a FIN. Most "the WebSocket randomly disconnects after a minute" bugs are a missing heartbeat or an LB idle timeout shorter than it.
+
+One catch: **the browser `WebSocket` API can't send ping frames.** Browsers answer a server's pings automatically, but client code can't originate one or see the pong. So either the server pings (and drops clients that stop ponging), or the app sends its own small heartbeat *message* (`{"type":"ping"}`) both ways — which is also the only way the client itself notices a dead connection quickly.
+
+The size difference is the whole point of the protocol. A short chat message from the server costs its payload plus a **2-byte** header (6 bytes from the client, which adds the 4-byte mask). The same message delivered as an HTTP response, by polling or long polling, carries a few hundred bytes of request and response headers — on every message, and on every empty poll.
 
 ## What this does to your infrastructure
 
@@ -76,7 +81,34 @@ This is where WebSockets stop being a client-side topic.
 - **Deploys disconnect everyone.** Rolling a deployment drops every connection on that instance; clients must reconnect with backoff and jitter, or you get a [thundering-herd-problem](thundering-herd-problem.md) at restart.
 - **Autoscaling is lumpy.** Scaling in kills active connections; scaling out gains you nothing until clients reconnect.
 - **Load balancing shifts meaning.** Round robin balances *connections*, and connections last hours — so connection fairness says nothing about message-rate fairness. This is exactly the failure mode in [load-balancing-algorithms](load-balancing-algorithms.md): balance by active connections or least-load, not round robin.
-- **The LB must support upgrades.** An L7 proxy has to be configured to pass `Upgrade`/`Connection` through, and its idle timeout raised above your heartbeat interval. An L4 balancer passes it through naturally.
+- **The LB must support upgrades.** An L7 proxy has to be configured to pass `Upgrade`/`Connection` through, and its idle timeout raised above your heartbeat interval. An L4 balancer passes it through naturally (it still has a TCP idle timeout).
+
+```nginx
+# nginx: forward the upgrade, and don't cut quiet connections after the default 60 s
+location /chat {
+    proxy_pass http://chat_backend;
+    proxy_http_version 1.1;                    # Upgrade only exists in HTTP/1.1
+    proxy_set_header Upgrade $http_upgrade;    # hop-by-hop: must be forwarded explicitly
+    proxy_set_header Connection "upgrade";
+    proxy_read_timeout 3600s;                  # longer than the heartbeat interval
+}
+```
+
+- **Reconnects must be spread out.** When an instance goes away, every client on it reconnects at once. Exponential backoff alone keeps them in lock-step (they all wait 1 s, then 2 s, together); **jitter** — a random delay up to the backoff — is what spreads them out.
+
+```javascript
+// Browser client: exponential backoff with "full jitter", reset once a connection succeeds
+let attempt = 0;
+function connect() {
+  const ws = new WebSocket("wss://example.com/chat");
+  ws.onopen = () => { attempt = 0; };
+  ws.onclose = () => {
+    const cap = Math.min(30_000, 1_000 * 2 ** attempt++);   // 1 s, 2 s, 4 s … up to 30 s
+    setTimeout(connect, Math.random() * cap);               // anywhere in [0, cap)
+  };
+}
+connect();
+```
 
 **Fan-out needs a backplane.** If user A is connected to instance 1 and user B to instance 2, instance 1 cannot deliver a message to B directly. You need a pub/sub layer — Redis pub/sub, Kafka, or a dedicated broker — that every instance subscribes to.
 
@@ -108,7 +140,7 @@ WebSocket is not the answer to "the server needs to push". Most of the time it's
 | **WebSocket** | **Bidirectional** | Its own protocol after upgrade | Most capable, most infrastructure cost |
 | **HTTP/2 or /3 streaming** | Server → client | HTTP/2+ | gRPC server streaming |
 
-**If the client only needs to receive, use SSE.** It's ordinary HTTP — it passes through every proxy, reconnects automatically with `Last-Event-ID`, needs no upgrade support, and survives HTTP/2 multiplexing. Reach for WebSocket when the **client also needs to send frequently** — chat, collaborative editing, live cursors, gaming.
+**If the client only needs to receive, use SSE.** It's ordinary HTTP — it passes through every proxy, reconnects automatically with `Last-Event-ID`, needs no upgrade support, and survives HTTP/2 multiplexing. Its one trap: over **HTTP/1.1**, browsers allow only **6 connections per domain**, shared by every tab, so a user with seven tabs open finds the seventh hangs. Serve SSE over HTTP/2, where streams share one connection (the default limit is 100 streams). Reach for WebSocket when the **client also needs to send frequently** — chat, collaborative editing, live cursors, gaming.
 
 ### On HTTP/2 and /3
 
@@ -121,7 +153,7 @@ WebSocket was designed for HTTP/1.1, where a connection could be wholly repurpos
 | Question to ask | → Polling | Real-life example | → SSE | Real-life example | → WebSocket | Real-life example |
 |---|---|---|---|---|---|---|
 | How often does the data change? | Slowly, predictably | An order status checked every 30 s | Frequently, one way | A live deployment log or price ticker | Constantly, both ways | A chat room or collaborative document |
-| Does the client need to send frequently? | No | — | **No — this is the deciding question** | Dashboard updates | **Yes** | Typing indicators, live cursors |
+| Does the client need to send frequently? | No | A status page that only reads | **No — this is the deciding question** | Dashboard updates | **Yes** | Typing indicators, live cursors |
 | How much latency is acceptable? | Seconds | Background sync | Sub-second | Notifications | Milliseconds | Multiplayer gameplay |
 | Must it traverse awkward proxies? | Trivially | Any corporate network | Yes — it's plain HTTP | Enterprise environments | Needs upgrade support and raised timeouts | Networks you control |
 | Can you run stateful, long-lived connections? | No state needed | Serverless functions | Minimal | Mostly fine | Requires sticky instances + a pub/sub backplane | A dedicated realtime tier |
@@ -135,6 +167,7 @@ WebSocket was designed for HTTP/1.1, where a connection could be wholly repurpos
 | No ping/pong heartbeat | Connections silently dropped by LB/NAT idle timeouts |
 | LB idle timeout shorter than the heartbeat interval | Same, but harder to diagnose |
 | Not validating `Origin` | Cross-Site WebSocket Hijacking — the same-origin policy won't save you |
+| Browser client relying on protocol pings | It can't send them; add an app-level heartbeat message |
 | Round robin over WebSocket connections | Balances connections, not load; one instance ends up carrying the traffic |
 | No pub/sub backplane | Messages only reach users on the same instance |
 | No reconnect backoff + jitter | Every client reconnects simultaneously after a deploy — a thundering herd |
@@ -149,9 +182,9 @@ WebSocket was designed for HTTP/1.1, where a connection could be wholly repurpos
 2. **`Connection: Upgrade` + `Upgrade: websocket`** request the switch; both are hop-by-hop, so every proxy in the path must be configured to pass them.
 3. **`Sec-WebSocket-Accept` proves the server understands the protocol**, not that anyone is authenticated.
 4. **Client frames are masked to protect broken proxies**, not for confidentiality.
-5. **Heartbeats are mandatory in practice** — idle connections get culled by infrastructure.
+5. **Heartbeats are mandatory in practice** — idle connections get culled by infrastructure, and browsers need an app-level heartbeat because they can't send pings.
 6. **A WebSocket pins a client to one instance**, which breaks stateless deploys, autoscaling and round-robin balancing.
-7. **Cross-instance delivery needs a pub/sub backplane.**
+7. **Cross-instance delivery needs a pub/sub backplane**, and reconnects after a deploy need backoff with jitter.
 8. **The same-origin policy does not apply** — validate `Origin` yourself.
 9. **If the flow is one-way, use SSE.** WebSocket earns its cost only when both sides talk.
 
@@ -162,3 +195,4 @@ WebSocket was designed for HTTP/1.1, where a connection could be wholly repurpos
 - [load-balancing-algorithms](load-balancing-algorithms.md) — why round robin is the wrong choice for long-lived connections.
 - [http-connections-and-tomcat-threading](../spring-boot/http-connections-and-tomcat-threading.md) — why an event loop, not a thread per connection, is what makes 100k open sockets affordable.
 - [thundering-herd-problem](thundering-herd-problem.md) — what a mass reconnect after a deploy does, and why backoff needs jitter.
+- [message-queue-vs-pubsub](message-queue-vs-pubsub.md) — the pub/sub semantics the backplane relies on, and why basic pub/sub loses messages for a node that's briefly away.
