@@ -8,6 +8,8 @@ A header is `Name: value` metadata attached to a request or response. Names are 
 
 See also: [http-protocol-versions](http-protocol-versions.md) for how headers are framed and compressed in each HTTP version.
 
+**Real-life analogy: the labels on a parcel.** The contents of the box (**the body**) are what you actually wanted, but every handler on the way acts only on the labels stuck to the outside (**the headers**). The delivery address (**`Host`**) tells the depot which building it's for. "Fragile, keep upright" and "contains: books, in French" (**`Content-Type`, `Content-Encoding`, `Content-Language`**) tell the receiver how to unpack it. "Use by 1 July" (**`Cache-Control: max-age`, `Expires`**) tells a warehouse how long it may keep a copy on the shelf, and a serial number (**`ETag`**) lets you ask "has this changed since serial v7?" instead of shipping it again (**a conditional request, answered `304`**). Some stickers are only for one van, like "loaded at bay 4" (**hop-by-hop headers such as `Connection`**), so each depot peels them off and adds its own; others, like "received at depot X" (**`X-Forwarded-For`, `Via`**), are added by depots along the way, and are only as honest as whoever stuck them on (**forwarded headers can be forged unless set by a proxy you trust**).
+
 ---
 
 ## Part 1 — Request headers
@@ -26,8 +28,10 @@ See also: [http-protocol-versions](http-protocol-versions.md) for how headers ar
 The client states preferences; the server picks. `q=` values (0–1) express relative preference:
 
 ```http
+GET / HTTP/1.1
+Host: www.example.com
 Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8
-Accept-Encoding: gzip, deflate, br
+Accept-Encoding: gzip, deflate, br, zstd
 Accept-Language: en-GB,en;q=0.9,hi;q=0.8
 ```
 
@@ -54,8 +58,8 @@ Whatever the server varies on **must** be echoed in the response's `Vary` header
 
 | Header | Notes |
 | --- | --- |
-| **`Authorization`** | `Bearer <jwt>`, `Basic <base64 user:pass>`. Not sent cross-origin by default unless CORS credentials are enabled |
-| **`Cookie`** | All cookies matching the domain/path, sent automatically — which is precisely why CSRF exists |
+| **`Authorization`** | `Bearer <jwt>`, `Basic <base64 user:pass>`. Set explicitly by the client code. On a cross-origin `fetch` it isn't a "safelisted" header, so it triggers a CORS preflight and the server must list it in `Access-Control-Allow-Headers` |
+| **`Cookie`** | All cookies matching the domain and path, attached **automatically** by the browser (subject to `SameSite`) — which is precisely why CSRF exists |
 | **`Proxy-Authorization`** | Credentials for the **proxy**, not the origin. Hop-by-hop |
 
 ### Caching and conditional requests
@@ -71,13 +75,25 @@ The heart of HTTP caching — see [caching-fundamentals](caching-fundamentals.md
 | **`Range: bytes=1000-`** | Partial fetch → `206 Partial Content`. Resumable downloads, video seeking |
 | **`Cache-Control: no-cache`** | Request-side directive: revalidate before using a cached copy |
 
-The `If-Match` pattern is worth internalising — it's a lost-update guard that needs no locks:
+The `If-Match` pattern is worth internalising — it's a lost-update guard that needs no locks. Read the resource and note its version:
 
 ```http
-GET /orders/42          →  200 OK, ETag: "v7"
-PUT /orders/42          →  If-Match: "v7"
-                           412 Precondition Failed if someone else already wrote "v8"
+GET /orders/42 HTTP/1.1
+Host: api.example.com
 ```
+
+The response carries `ETag: "v7"`. Then write back, conditionally:
+
+```http
+PUT /orders/42 HTTP/1.1
+Host: api.example.com
+If-Match: "v7"
+Content-Type: application/json
+
+{ "status": "SHIPPED" }
+```
+
+If someone else has written `"v8"` in the meantime, the server answers `412 Precondition Failed` instead of silently overwriting their change.
 
 ### Connection management (hop-by-hop)
 
@@ -88,7 +104,7 @@ PUT /orders/42          →  If-Match: "v7"
 | **`Keep-Alive: timeout=5, max=1000`** | Reuse hints |
 | **`TE` / `Trailer`** | Transfer-encoding negotiation and trailing headers |
 
-These are **hop-by-hop**: they describe *this one connection*, so a proxy must consume them rather than forward them. **HTTP/2 and /3 forbid them entirely** — connection management moved into the protocol itself.
+These are **hop-by-hop**: they describe *this one connection*, so a proxy must consume them rather than forward them. **HTTP/2 and /3 forbid them** (the one exception is `TE: trailers`) — connection management moved into the protocol itself.
 
 ### Proxy and infrastructure headers
 
@@ -143,7 +159,7 @@ Browsers set these and scripts **cannot forge them** (the `Sec-` prefix is prote
 | **`Cache-Control: public, max-age=3600, immutable`** | The authority on cacheability. `no-store` (never cache), `no-cache` (cache but revalidate), `private` (browser only, not CDNs), `s-maxage` (shared caches only) |
 | **`ETag: "abc123"`** | Version identifier. `W/"abc"` marks a *weak* tag (semantically but not byte-identical) |
 | **`Last-Modified`** | Timestamp counterpart |
-| **`Vary: Accept-Encoding, Authorization`** | **Which request headers changed this response.** Get it wrong and a cache serves a gzipped body to a client that can't decompress it, or one user's authenticated page to another |
+| **`Vary: Accept-Encoding`** | **Which request headers changed this response**, so caches key on them too. Get it wrong and a cache serves a Brotli body to a client that can't decompress it. For per-user content, `Cache-Control: private` is the safer tool than `Vary: Cookie` |
 | **`Age`** | Seconds the response has sat in a cache |
 
 ### Content and redirects
@@ -161,11 +177,13 @@ Browsers set these and scripts **cannot forge them** (the `Sec-` prefix is prote
 Set-Cookie: session=abc; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=3600
 ```
 
+*(One response header, shown on its own.)*
+
 | Attribute | Effect |
 | --- | --- |
 | **`HttpOnly`** | JavaScript cannot read it — the main XSS mitigation for session cookies |
 | **`Secure`** | HTTPS only |
-| **`SameSite`** | `Lax` (default in modern browsers), `Strict`, or `None` (requires `Secure`). The built-in CSRF defence |
+| **`SameSite`** | `Lax`, `Strict`, or `None` (requires `Secure`). The built-in CSRF defence. Chrome treats a cookie with no `SameSite` as `Lax`; Firefox and Safari don't, so set it explicitly |
 | **`Domain` / `Path`** | Scope |
 | **`Max-Age` / `Expires`** | Lifetime; omit both for a session cookie |
 
@@ -193,14 +211,16 @@ CORS is a **browser** restriction, not server security — `curl` ignores it ent
 
 ### Rate limiting
 
+*Response headers from a `429 Too Many Requests`, in the older de facto style:*
+
 ```http
-RateLimit-Limit: 100
-RateLimit-Remaining: 7
-RateLimit-Reset: 43
+X-RateLimit-Limit: 100
+X-RateLimit-Remaining: 0
+X-RateLimit-Reset: 43
 Retry-After: 43
 ```
 
-The `X-RateLimit-*` spellings are the older de facto convention; the unprefixed ones are the IETF draft standard. See [rate-limiters](rate-limiters.md).
+The `X-RateLimit-*` spellings are a de facto convention (GitHub and many others). The IETF's draft standard has changed shape over time: early drafts used separate `RateLimit-Limit` / `-Remaining` / `-Reset` fields, newer ones combine them into structured `RateLimit` and `RateLimit-Policy` headers. `Retry-After` is the one that's been standard all along. See [rate-limiters](rate-limiters.md).
 
 ---
 
@@ -219,6 +239,8 @@ The `X-RateLimit-*` spellings are the older de facto convention; the unprefixed 
 **Header size limits are real.** Servers cap total header size (nginx `large_client_header_buffers`, Tomcat `maxHttpHeaderSize`, commonly 8 KB). Oversized cookies or a giant JWT produce `431` or `400` — a classic "works locally, fails behind the gateway" bug, since each proxy adds more headers.
 
 ### Reading them in Spring
+
+(Simplified: `If-None-Match` can list several tags, weak ones included. Spring's `WebRequest.checkNotModified(etag)` handles that parsing for you.)
 
 ```kotlin
 @GetMapping("/orders/{id}")
@@ -244,6 +266,14 @@ fun getOrder(
 
 ## How to decide
 
+### Which `Cache-Control` for this response?
+
+| Question | → `public, max-age=31536000, immutable` | Real-life example | → `no-cache` + `ETag` | Real-life example | → `private` or `no-store` | Real-life example |
+|---|---|---|---|---|---|---|
+| Can the content change while its URL stays the same? | No: a new version gets a new URL | `app.3f9a1c.js`, with the content hash in the file name | Yes, and readers must see the change at once | A news homepage or an order-status API | Yes | A logged-in user's dashboard |
+| Is the response the same for every user? | Yes | A product image served from a CDN | Yes, or per user with `private` added | A public price list that changes several times a day | No: it's personal | `/account` with the user's name and address |
+| May any cache keep a copy at all? | Yes: browsers and CDNs, for a year | Fonts and versioned bundles | Yes, but only to revalidate it | A JSON feed polled every minute | `private`: the browser only; `no-store`: nobody | A bank statement or a one-time download link |
+
 ### `ETag` or `Last-Modified` for conditional requests?
 
 | Question | → `ETag` | Real-life example | → `Last-Modified` | Real-life example |
@@ -265,7 +295,7 @@ fun getOrder(
 | Question | → `X-Forwarded-*` | Real-life example | → `Forwarded` | Real-life example |
 |---|---|---|---|---|
 | What does your existing infrastructure emit? | These — near-universal | ALB, nginx, Cloudflare defaults | Only if you control the whole chain | A greenfield internal mesh |
-| Do you need proto and host as well as IP? | Three separate headers | Standard setup | One structured header | Cleaner, but less widely supported |
+| Do you need proto and host as well as IP? | Three separate headers | An nginx edge setting `X-Forwarded-For`, `-Proto` and `-Host` for a Spring Boot app | One structured header | An Envoy mesh where every hop appends `Forwarded: for=…;proto=https;host=…` |
 
 ---
 
@@ -276,7 +306,7 @@ fun getOrder(
 | Trusting `X-Forwarded-For` from any source | Forgeable client IP: broken rate limiting, geo-blocking and audit trails |
 | Forgetting `X-Forwarded-Proto` behind a TLS-terminating proxy | The app generates `http://` redirects → redirect loops |
 | Omitting `Vary: Accept-Encoding` | A cache serves a gzipped body to a client that can't decompress it |
-| Omitting `Vary` on an auth-dependent response | A shared cache serves one user's page to another — a real data leak |
+| Marking a cookie-authenticated page `public` (or omitting `private`) | A CDN serves one user's page to another — a real data leak. Shared caches won't store a response to a request carrying `Authorization` unless told to, but cookies get no such protection |
 | Accepting both `Content-Length` and `Transfer-Encoding` | HTTP request smuggling |
 | Session cookie without `HttpOnly` | One XSS becomes full session theft |
 | `Access-Control-Allow-Origin: *` with credentials | Browsers reject it; attempts to force it are a serious hole |
@@ -291,7 +321,7 @@ fun getOrder(
 1. **Headers carry the cross-cutting concerns** — caching, auth, tracing, CORS, compression — which is why one wrong header looks like a bug in several systems at once.
 2. **`Host` is what makes virtual hosting work**, and became `:authority` in HTTP/2.
 3. **Conditional requests (`ETag` + `If-None-Match`) save bandwidth; `If-Match` gives you optimistic concurrency** with no locking.
-4. **`Vary` is the most commonly forgotten header** and its failure mode is serving the wrong user's content.
+4. **`Vary` and `private` are the most commonly forgotten**, and their failure mode is serving the wrong variant, or the wrong user's content.
 5. **Proxy headers are hints, not facts** — trust them only from known proxies.
 6. **Hop-by-hop headers stop at each proxy** and are banned outright in HTTP/2+.
 7. **Cookie attributes are the security story**: `HttpOnly`, `Secure`, `SameSite`.
