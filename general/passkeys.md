@@ -49,7 +49,9 @@ A hardware security key keeps the private key on one physical chip forever — m
 
 ## Real-life analogy
 
-A password is like a secret word you whisper to a bouncer — the venue has to remember that same word too, so if their guest list leaks, or you say it to the wrong doorman by mistake, anyone who has that word can get in as you. A passkey is like a custom lock cut specifically for one building's door, paired with a key that only that lock will ever accept — the building never needs to store a copy of your key, just its own lock design (the public key), and your key doesn't even physically fit a fake lookalike door next door, so there's no way to trick you into using it in the wrong place. And your keychain itself only opens for your fingerprint, so even a stolen keychain doesn't work in someone else's hand.
+A password is a secret word whispered to a bouncer (**a shared secret, typed at login**), and the venue has to keep that same word on its guest list (**the server stores the password, even if hashed**). If the guest list leaks (**a server breach**), or you whisper it to a fake doorman next door (**phishing**), anyone holding the word gets in as you, at this venue and every other one where you used it (**credential reuse**).
+
+A passkey is a lock cut for one building's door (**a key pair created for one site and one account**). The building keeps only the lock's design (**the public key**), which opens nothing on its own, so a stolen copy of the building's records is useless (**nothing to leak in a breach**). Your key physically won't fit a lookalike door next door (**the browser binds the signature to the real origin**), so you can't be tricked into using it in the wrong place. And the keychain only opens for your fingerprint (**local unlock with biometrics or a PIN, which never leaves the device**), so a stolen keychain is no good in someone else's hand.
 
 ## See also
 

@@ -122,9 +122,9 @@ OAuth 2.0 ([RFC 6749](https://datatracker.ietf.org/doc/html/rfc6749)) splits the
 Evolution inside OAuth itself is worth knowing, because interviews probe it:
 
 - **OAuth 1.0** required every request to be cryptographically signed by the client. Secure without TLS, but painful to implement correctly. OAuth 2.0 dropped signing and leaned on TLS instead — a deliberate simplicity-for-ubiquity trade.
-- **The implicit grant** returned the token straight in the URL fragment for browser apps that couldn't keep a secret. It leaks tokens into browser history, referrers and logs, and is now **discouraged by the OAuth Security BCP**.
+- **The implicit grant** returned the token straight in the URL fragment for browser apps that couldn't keep a secret. It leaks tokens into browser history, referrers and logs, and is now **discouraged by the OAuth Security Best Current Practice** ([RFC 9700](https://datatracker.ietf.org/doc/html/rfc9700), 2025).
 - **PKCE** ([RFC 7636](https://datatracker.ietf.org/doc/html/rfc7636)) replaced it: the client invents a random `code_verifier`, sends only its hash up front, and must present the original when redeeming the code — so an intercepted authorization code is useless to anyone else. Originally for mobile, now recommended for *all* clients including server-side ones.
-- **The password grant** (client collects your username/password and exchanges it) re-created the exact anti-pattern OAuth was invented to kill, and is removed in OAuth 2.1.
+- **The password grant** (client collects your username/password and exchanges it) re-created the exact anti-pattern OAuth was invented to kill; RFC 9700 says not to use it, and the OAuth 2.1 draft drops it (along with the implicit grant).
 
 The surviving default is **authorization code + PKCE**.
 
