@@ -112,6 +112,8 @@ class EnvelopeAdvice : ResponseBodyAdvice<Any> {
 
 ## The exception path
 
+See also: [exception-handlers](exception-handlers.md) for handler matching order, `ProblemDetail`, and the failures the resolver chain never sees.
+
 An exception can be thrown from the controller, the service, the repository, or the AOP proxy itself (e.g. a `@Transactional` rollback). Wherever it happens, it propagates up as a normal Java exception through the AOP proxy — which sees it and rolls back the transaction instead of committing — and out of the controller method. It never reaches steps 13-16 through the normal path.
 
 Instead, `DispatcherServlet` catches it and hands it to its ordered chain of `HandlerExceptionResolver`s:
