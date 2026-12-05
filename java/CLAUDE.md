@@ -1,3 +1,3 @@
 # java conventions
 
-- **Java concepts also have an interactive page in `../concept-visualized`** (https://concept-visualized.netlify.app), in its "Java" track. The `.md` note here stays the full write-up and is the source each page is written from; the site never links back here. When a note changes in a way that affects facts its page states, update the page to match. New concepts get a note here first; a page there is added when asked, following `../concept-visualized/CLAUDE.md` (it lists every step, in both repos).
+- **Some concepts here also have an interactive page in `../concept-visualized`**, which was first written from these notes. That site is now maintained on its own and is no longer fed from this repo: notes here don't need to be kept in sync with it, and new site concepts are written there directly.
