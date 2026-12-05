@@ -7,7 +7,7 @@ Concurrency in Java is one long story: **`synchronized` was the original answer,
 
 ![From synchronized to the modern toolbox: locking primitives (synchronized, volatile, atomics, explicit locks) then higher-level tools (concurrent collections, executors, virtual threads) and finally not sharing state at all](images/java-concurrency-toolbox-eraser.png)
 
-See [java-memory-management.md](java-memory-management.md) for where thread stacks and the shared heap live — the physical reason shared mutable state is a problem at all.
+See [java-memory-management](java-memory-management.md) for where thread stacks and the shared heap live — the physical reason shared mutable state is a problem at all.
 
 ## Part 0: The three problems concurrency creates
 
@@ -19,7 +19,7 @@ Before any keyword, be clear about *what* can go wrong. Every tool below is an a
 | **Visibility** | A thread can read a **stale** value, because writes may sit in a CPU cache or register and not be published to other threads | A `while (!stopped)` loop that never sees `stopped = true` and spins forever |
 | **Ordering** | The compiler, JIT, and CPU may **reorder** instructions; other threads can observe those effects out of order | A thread sees a non-null object reference before the object's fields are initialized |
 
-The rules for what one thread is guaranteed to see of another are the **Java Memory Model (JMM)**, expressed as **happens-before** relationships — the full treatment (why reordering is legal, the complete rule list, safe publication, and how to reason about racy code) is in [java-memory-model-happens-before.md](java-memory-model-happens-before.md):
+The rules for what one thread is guaranteed to see of another are the **Java Memory Model (JMM)**, expressed as **happens-before** relationships — the full treatment (why reordering is legal, the complete rule list, safe publication, and how to reason about racy code) is in [java-memory-model-happens-before](java-memory-model-happens-before.md):
 
 - Everything earlier in the *same* thread happens-before what follows it (program order).
 - Releasing a monitor (exiting `synchronized`) happens-before any later acquisition of that same monitor.
@@ -33,21 +33,24 @@ The rules for what one thread is guaranteed to see of another are the **Java Mem
 
 Every Java object has an invisible **monitor** (intrinsic lock). `synchronized` acquires it, and only one thread can hold it at a time.
 
-```java
+```kotlin
 class Counter {
-    private int count = 0;
+    private var count = 0
 
-    // 1. synchronized method → locks `this`
-    public synchronized void increment() { count++; }
+    // 1. @Synchronized method → locks `this`
+    @Synchronized fun increment() { count++ }
 
     // 2. synchronized block → locks whatever you name (preferred: a private lock object)
-    private final Object lock = new Object();
-    public void incrementBlock() {
-        synchronized (lock) { count++; }
-    }
+    private val lock = Any()
+    fun incrementBlock() = synchronized(lock) { count++ }
+}
+```
 
-    // 3. static synchronized → locks Counter.class, not an instance
-    public static synchronized void resetAll() { /* ... */ }
+The third form has no direct Kotlin spelling, so here is the one place Java is the clearest: a `static synchronized` method locks the `Class` object, not an instance (Java-only syntax).
+
+```java
+class Counter {
+    public static synchronized void resetAll() { /* locks Counter.class */ }
 }
 ```
 
@@ -88,29 +91,27 @@ The inflexibility is the same list, item for item:
 | | **Deadlock-prone** — no way to detect or back out once you're in |
 | | **Contention doesn't scale** — every thread funnels through one queue |
 
-Two more historical notes: **biased locking** (an optimization for uncontended locks) was disabled in JDK 15 and later removed, and until JDK 24 a `synchronized` block would **pin a virtual thread** to its carrier (see Part 8).
+Two more historical notes: **biased locking** (an optimization for uncontended locks) was disabled by default in JDK 15 and removed in JDK 18, and until JDK 24 a `synchronized` block would **pin a virtual thread** to its carrier (see Part 8).
 
 ## Part 3: Fixing visibility only — `volatile`
 
 If the problem is *only* visibility, a lock is overkill.
 
-```java
-private volatile boolean stopped = false;   // writer's change is seen by readers immediately
+```kotlin
+@Volatile private var stopped = false       // writer's change is seen by readers immediately
 while (!stopped) { /* work */ }
 ```
 
 `volatile` guarantees visibility and prevents reordering around the access — but **not atomicity**. `volatileCount++` is still a broken read-modify-write. Use it for flags, for the "safe publication" reference in double-checked locking, and nothing more.
 
-```java
+```kotlin
 class Holder {                                  // classic double-checked locking
-    private volatile Config config;             // volatile is MANDATORY here —
-    Config get() {                              // without it, another thread can see
-        if (config == null) {                    // a non-null reference to a
-            synchronized (this) {                // half-constructed object
-                if (config == null) config = new Config();
-            }
+    @Volatile private var config: Config? = null // @Volatile is MANDATORY here —
+    fun get(): Config {                          // without it, another thread can see
+        config?.let { return it }                // a non-null reference to a
+        synchronized(this) {                     // half-constructed object
+            return config ?: Config().also { config = it }
         }
-        return config;
     }
 }
 ```
@@ -119,15 +120,15 @@ class Holder {                                  // classic double-checked lockin
 
 `java.util.concurrent.atomic` replaces locking with a hardware instruction: **compare-and-swap (CAS)** — "if the value is still `x`, set it to `y`, atomically; otherwise tell me you failed and I'll retry."
 
-```java
-AtomicInteger count = new AtomicInteger();
-count.incrementAndGet();                        // atomic, no lock, no blocking
-count.compareAndSet(5, 6);                      // succeeds only if it's still 5
-count.updateAndGet(v -> v * 2);                 // retry loop, done for you
+```kotlin
+val count = AtomicInteger()
+count.incrementAndGet()                         // atomic, no lock, no blocking
+count.compareAndSet(5, 6)                       // succeeds only if it's still 5
+count.updateAndGet { v -> v * 2 }               // retry loop, done for you
 
-AtomicReference<State> state = new AtomicReference<>(INITIAL);
-LongAdder hits = new LongAdder();               // striped counters for HIGH contention
-hits.increment();                               // faster than AtomicLong under many writers
+val state = AtomicReference(State.INITIAL)
+val hits = LongAdder()                          // striped counters for HIGH contention
+hits.increment()                                // faster than AtomicLong under many writers
 ```
 
 - **Non-blocking / lock-free** — a thread never sleeps; it retries. No deadlock, no priority inversion.
@@ -139,17 +140,19 @@ hits.increment();                               // faster than AtomicLong under 
 
 `ReentrantLock` is `synchronized` with all the missing knobs.
 
-```java
-private final ReentrantLock lock = new ReentrantLock();      // new ReentrantLock(true) = fair (FIFO)
+```kotlin
+private val lock = ReentrantLock()                            // ReentrantLock(true) = fair (FIFO)
 
 if (lock.tryLock(200, TimeUnit.MILLISECONDS)) {              // timeout instead of waiting forever
-    try { /* critical section */ } finally { lock.unlock(); } // finally is MANDATORY
+    try { /* critical section */ } finally { lock.unlock() }  // finally is MANDATORY
 } else {
     // couldn't get the lock — degrade, retry, or report instead of hanging
 }
 
-lock.lockInterruptibly();                                     // responds to Thread.interrupt()
+lock.lockInterruptibly()                                      // responds to Thread.interrupt()
 ```
+
+(For the plain blocking case Kotlin's `lock.withLock { ... }` writes the `try/finally` for you.)
 
 | Capability | `synchronized` | `ReentrantLock` |
 |---|---|---|
@@ -163,11 +166,11 @@ lock.lockInterruptibly();                                     // responds to Thr
 
 **Multiple conditions** is the big correctness win — a bounded buffer can wake *only* the threads that can actually proceed:
 
-```java
-private final Condition notFull  = lock.newCondition();
-private final Condition notEmpty = lock.newCondition();
-// put(): while (full) notFull.await();  ... notEmpty.signal();
-// take(): while (empty) notEmpty.await(); ... notFull.signal();
+```kotlin
+private val notFull  = lock.newCondition()
+private val notEmpty = lock.newCondition()
+// put(): while (full) notFull.await() ...  notEmpty.signal()
+// take(): while (empty) notEmpty.await() ... notFull.signal()
 ```
 
 Related locks:
@@ -179,7 +182,7 @@ Related locks:
 
 ### Interruption: what "interruptible while waiting" actually means
 
-Java has **no safe way to kill a thread** (`Thread.stop()` was deprecated for decades and is now removed — it could abort a thread mid-update and leave objects broken). What it has instead is **cooperative cancellation**: `t.interrupt()` sets a flag on the thread and asks it to stop. Whether anything happens depends entirely on what that thread is doing at the time.
+Java has **no safe way to kill a thread** (`Thread.stop()` was deprecated for decades and, since JDK 20, always throws `UnsupportedOperationException` — it could abort a thread mid-update and leave objects broken). What it has instead is **cooperative cancellation**: `t.interrupt()` sets a flag on the thread and asks it to stop. Whether anything happens depends entirely on what that thread is doing at the time.
 
 A thread notices an interrupt in one of two ways:
 
@@ -188,9 +191,9 @@ A thread notices an interrupt in one of two ways:
 
 And that's where `synchronized` differs from `ReentrantLock`:
 
-```java
+```kotlin
 // synchronized — the wait to ENTER cannot be interrupted
-synchronized (lock) { ... }        // if another thread holds it, this thread sits in
+synchronized(lock) { /* ... */ }   // if another thread holds it, this thread sits in
                                    // state BLOCKED. interrupt() sets the flag and
                                    // NOTHING happens until the lock is finally acquired.
                                    // If the holder never releases it, this thread is
@@ -198,11 +201,11 @@ synchronized (lock) { ... }        // if another thread holds it, this thread si
 
 // ReentrantLock — the wait can be abandoned
 try {
-    lock.lockInterruptibly();      // parks in state WAITING, watching the flag
-    try { ... } finally { lock.unlock(); }
-} catch (InterruptedException e) {
+    lock.lockInterruptibly()       // parks in state WAITING, watching the flag
+    try { /* ... */ } finally { lock.unlock() }
+} catch (e: InterruptedException) {
     // interrupt arrived while queueing → we never got the lock, and we can give up
-    Thread.currentThread().interrupt();   // restore the flag for callers above us
+    Thread.currentThread().interrupt()   // restore the flag for callers above us
 }
 ```
 
@@ -218,24 +221,24 @@ The distinction is **acquiring** versus **waiting inside**. A nuance people miss
 
 **The contract that gets broken constantly:** when a method throws `InterruptedException`, the flag is **cleared**. So swallowing it destroys the information that cancellation was requested:
 
-```java
-try { queue.take(); }
-catch (InterruptedException e) { /* ignored */ }      // BUG: cancellation silently lost
+```kotlin
+try { queue.take() }
+catch (e: InterruptedException) { /* ignored */ }      // BUG: cancellation silently lost
 
 // Do one of these instead:
-catch (InterruptedException e) { Thread.currentThread().interrupt(); return; }  // restore + bail out
-// or just declare `throws InterruptedException` and let the caller decide.
+catch (e: InterruptedException) { Thread.currentThread().interrupt(); return }  // restore + bail out
+// or let it propagate (Kotlin has no checked exceptions, so just don't catch it) and let the caller decide.
 ```
 
 The canonical worker loop combines both detection mechanisms:
 
-```java
-while (!Thread.currentThread().isInterrupted()) {     // (2) polling, for CPU-bound stretches
+```kotlin
+while (!Thread.currentThread().isInterrupted) {       // (2) polling, for CPU-bound stretches
     try {
-        Task t = queue.take();                        // (1) blocking point that throws
-        process(t);
-    } catch (InterruptedException e) {
-        Thread.currentThread().interrupt();            // restore the flag → loop condition ends
+        val t = queue.take()                          // (1) blocking point that throws
+        process(t)
+    } catch (e: InterruptedException) {
+        Thread.currentThread().interrupt()             // restore the flag → loop condition ends
     }
 }
 ```
@@ -248,11 +251,11 @@ while (!Thread.currentThread().isInterrupted()) {     // (2) polling, for CPU-bo
 
 ## Part 6: Fixing "I'm locking a whole collection" — concurrent collections
 
-The old approach wrapped a collection in one big lock (`Hashtable`, `Vector`, `Collections.synchronizedMap`). Every operation was then **serialized** — forced to run strictly one at a time, so ten threads calling `get()` queue up behind each other and you gain no parallelism at all. (This is "serialize" in the *sequence operations in time* sense — the same sense as a database's `SERIALIZABLE` isolation level or Amdahl's law's serial fraction — not the object-to-bytes sense of `Serializable`/JSON serialization, which is [java-serialization.md](java-serialization.md).) And *compound* operations were still broken:
+The old approach wrapped a collection in one big lock (`Hashtable`, `Vector`, `Collections.synchronizedMap`). Every operation was then **serialized** — forced to run strictly one at a time, so ten threads calling `get()` queue up behind each other and you gain no parallelism at all. (This is "serialize" in the *sequence operations in time* sense — the same sense as a database's `SERIALIZABLE` isolation level or Amdahl's law's serial fraction — not the object-to-bytes sense of `Serializable`/JSON serialization, which is [java-serialization](java-serialization.md).) And *compound* operations were still broken:
 
-```java
-Map<String, Integer> m = Collections.synchronizedMap(new HashMap<>());
-if (!m.containsKey(k)) m.put(k, 1);        // BROKEN: check-then-act, not atomic as a pair
+```kotlin
+val m = Collections.synchronizedMap(HashMap<String, Int>())
+if (!m.containsKey(k)) m[k] = 1            // BROKEN: check-then-act, not atomic as a pair
 ```
 
 `java.util.concurrent` replaces the single lock with finer-grained coordination:
@@ -273,11 +276,11 @@ Two caveats: `ConcurrentHashMap.size()` is an estimate (there's no global lock t
 
 Creating a `new Thread()` per task is expensive (~1 MB of stack each, plus OS scheduling) and unbounded — one traffic spike and you're out of memory. The **executor framework** separates *what to run* from *the thread that runs it*.
 
-```java
-ExecutorService pool = Executors.newFixedThreadPool(8);
-Future<Integer> f = pool.submit(() -> compute());
-Integer result = f.get();                       // blocks until done
-pool.shutdown();                                 // stop accepting; finish queued work
+```kotlin
+val pool = Executors.newFixedThreadPool(8)
+val f: Future<Int> = pool.submit(Callable { compute() })
+val result = f.get()                             // blocks until done
+pool.shutdown()                                  // stop accepting; finish queued work
 ```
 
 **Pool sizing** — CPU-bound work wants roughly `cores` threads (more just adds context switching); I/O-bound work wants more, since threads sit blocked. The classic formula is `threads = cores × target utilization × (1 + wait/compute)`.
@@ -286,14 +289,14 @@ pool.shutdown();                                 // stop accepting; finish queue
 
 `Future.get()` blocks, which throws away the point of asynchrony. **`CompletableFuture`** composes instead:
 
-```java
-CompletableFuture.supplyAsync(this::fetchUser, pool)          // pass YOUR pool, not the default
-    .thenApply(this::toDto)                                    // transform
-    .thenCompose(dto -> CompletableFuture.supplyAsync(() -> enrich(dto), pool))  // chain another async call
-    .exceptionally(ex -> fallback())                           // recover
-    .thenAccept(this::send);
+```kotlin
+CompletableFuture.supplyAsync({ fetchUser() }, pool)          // pass YOUR pool, not the default
+    .thenApply { toDto(it) }                                   // transform
+    .thenCompose { dto -> CompletableFuture.supplyAsync({ enrich(dto) }, pool) }  // chain another async call
+    .exceptionally { fallback() }                              // recover
+    .thenAccept { send(it) }
 
-CompletableFuture.allOf(a, b, c).join();                       // fan-out / fan-in
+CompletableFuture.allOf(a, b, c).join()                        // fan-out / fan-in
 ```
 
 Without an explicit executor, `*Async` methods run on **`ForkJoinPool.commonPool()`** — shared process-wide and sized to `cores - 1`. Blocking I/O there (or inside a **parallel stream**, which uses the same pool) starves everything else in the JVM. `ForkJoinPool` itself is built for **work-stealing** divide-and-conquer CPU work (`RecursiveTask`), not for blocking calls.
@@ -314,11 +317,11 @@ Platform threads map 1:1 to OS threads, so "thread per request" caps out in the 
 
 **Virtual threads** (Project Loom, final in **Java 21**) are scheduled by the JVM onto a small pool of **carrier** platform threads. When a virtual thread blocks on I/O, the JVM **unmounts** it from its carrier, which then runs something else. Blocking becomes cheap, so simple sequential code scales.
 
-```java
+```kotlin
 // One virtual thread per task — creating a million of these is fine
-try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
-    for (Request r : requests) {
-        executor.submit(() -> handle(r));     // blocking calls inside are OK now
+Executors.newVirtualThreadPerTaskExecutor().use { executor ->
+    for (r in requests) {
+        executor.submit { handle(r) }         // blocking calls inside are OK now
     }
 }
 ```
@@ -332,7 +335,7 @@ What changes in how you write code:
 - **`ThreadLocal` becomes a liability** at a million threads; **`ScopedValue`** (finalized in JDK 25) is the replacement for passing context down a call chain.
 - **Pinning:** in JDK 21–23, blocking inside a `synchronized` block pinned the carrier thread and could starve the scheduler — the reason "prefer `ReentrantLock` over `synchronized` in virtual threads" was standard advice. **JDK 24 (JEP 491) removed that limitation**, so `synchronized` no longer pins. Still avoid blocking while holding *any* lock.
 - Virtual threads don't make CPU-bound work faster — they solve *waiting*, not computing.
-- **Structured concurrency** (`StructuredTaskScope`, still preview as of JDK 25) makes a group of subtasks a single unit: fork children, join them, and cancellation/errors propagate as a scope rather than leaking orphan tasks.
+- **Structured concurrency** (`StructuredTaskScope`, still a preview API as of JDK 25) makes a group of subtasks a single unit: fork children, join them, and cancellation/errors propagate as a scope rather than leaking orphan tasks.
 
 ## Part 9: The safest tool of all — don't share mutable state
 
@@ -387,10 +390,10 @@ Every mechanism above manages shared mutable state. Removing the sharing removes
 
 ## See also
 
-- [java-serialization.md](java-serialization.md) — the other meaning of "serialize": objects to bytes, `Serializable`, and why it's a legacy mechanism.
-- [java-memory-model-happens-before.md](java-memory-model-happens-before.md) — the rules underneath every tool in this note: what creates a happens-before edge, and what the JMM guarantees when nothing does.
-- [java-memory-management.md](java-memory-management.md) — per-thread stacks vs the shared heap, which is why visibility is a problem in the first place.
-- [../spring-boot/http-connections-and-tomcat-threading.md](../spring-boot/http-connections-and-tomcat-threading.md) — where these threads come from in a real server: poller threads, a worker pool, and why idle connections cost none.
-- [../spring-boot/spring-execution-contexts-and-hooks.md](../spring-boot/spring-execution-contexts-and-hooks.md) — `@Async`, `@Scheduled`, and how exceptions behave on threads outside a request.
-- [../system-design/redis-single-threaded.md](../system-design/redis-single-threaded.md) — the opposite design: avoid all of this by having exactly one thread.
-- [hashmap.md](hashmap.md) — the structure `ConcurrentHashMap` makes thread-safe, and why its bins matter.
+- [java-serialization](java-serialization.md) — the other meaning of "serialize": objects to bytes, `Serializable`, and why it's a legacy mechanism.
+- [java-memory-model-happens-before](java-memory-model-happens-before.md) — the rules underneath every tool in this note: what creates a happens-before edge, and what the JMM guarantees when nothing does.
+- [java-memory-management](java-memory-management.md) — per-thread stacks vs the shared heap, which is why visibility is a problem in the first place.
+- [http-connections-and-tomcat-threading](../spring-boot/http-connections-and-tomcat-threading.md) — where these threads come from in a real server: poller threads, a worker pool, and why idle connections cost none.
+- [spring-execution-contexts-and-hooks](../spring-boot/spring-execution-contexts-and-hooks.md) — `@Async`, `@Scheduled`, and how exceptions behave on threads outside a request.
+- [redis-single-threaded](../system-design/redis-single-threaded.md) — the opposite design: avoid all of this by having exactly one thread.
+- [hashmap](hashmap.md) — the structure `ConcurrentHashMap` makes thread-safe, and why its bins matter.

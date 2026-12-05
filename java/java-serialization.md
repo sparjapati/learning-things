@@ -5,13 +5,13 @@
 >
 > *Which is the summary of this whole note: know how it works, know where you'll still meet it, and use something else for anything new.*
 
-**Serialization** is converting a live object into a **byte sequence** you can store or transmit, and **deserialization** is rebuilding an object from those bytes. Note this is the *object-to-bytes* meaning of the word, unrelated to "serialized execution" in [java-concurrency.md](java-concurrency.md) (forcing operations to run one at a time).
+**Serialization** is converting a live object into a **byte sequence** you can store or transmit, and **deserialization** is rebuilding an object from those bytes. Note this is the *object-to-bytes* meaning of the word, unrelated to "serialized execution" in [java-concurrency](java-concurrency.md) (forcing operations to run one at a time).
 
 The problem it solves: an object on the heap is a graph of **references** — memory addresses that mean nothing to a file, a socket, or another JVM. You can't write a pointer to disk and expect it to work tomorrow. Serialization flattens the graph into something self-contained.
 
 Why you'd want it:
 
-- **Persistence** — write state to a file or a database blob (see [../system-design/blobs-and-large-object-storage.md](../system-design/blobs-and-large-object-storage.md)).
+- **Persistence** — write state to a file or a database blob (see [blobs-and-large-object-storage](../system-design/blobs-and-large-object-storage.md)).
 - **Transport** — send an object over a network to another process or machine.
 - **Caching** — store values in Redis/Memcached/Hazelcast, which speak bytes.
 - **Session replication** — Tomcat copying `HttpSession` contents to another node.
@@ -96,13 +96,13 @@ Handles are **per-stream and cumulative**, which produces two consequences that 
 - **A long-lived `ObjectOutputStream` never forgets.** The handle table holds a strong reference to every object ever written, so a stream kept open for hours is a memory leak by design. `reset()` clears both tables (writing `TC_RESET`) and starts handle numbering over.
 - **Re-writing a mutated object sends only the handle, not the new state.** This one bites hard in socket protocols:
 
-```java
-out.writeObject(order);      // full contents
-order.setStatus(SHIPPED);    // mutate
-out.writeObject(order);      // just TC_REFERENCE — the receiver still sees PENDING!
+```kotlin
+out.writeObject(order)       // full contents
+order.status = Status.SHIPPED // mutate
+out.writeObject(order)       // just TC_REFERENCE — the receiver still sees PENDING!
 
-out.reset();                 // fix: forget the handle table, so the object is written fresh
-// or: out.writeUnshared(order);  // write without participating in handle sharing
+out.reset()                  // fix: forget the handle table, so the object is written fresh
+// or: out.writeUnshared(order)  // write without participating in handle sharing
 ```
 
 The one-line summary: **serialization converts pointer identity into positional identity.** Every serialization format solves the same problem the same way — relational databases use foreign keys instead of pointers, protobuf uses field numbers, and JSON uses nesting, which is exactly why JSON *loses* sharing (a tree can't express "these two branches are the same object") unless you bolt identity back on with `@JsonIdentityInfo`.
@@ -110,7 +110,7 @@ The one-line summary: **serialization converts pointer identity into positional 
 ### Two consequences that look arbitrary until you see this
 
 - **`transient` exists because some state is genuinely process-bound.** An open `Socket`, a `FileChannel`, a thread, a JDBC `Connection`, a held lock — the field holds a number that indexes into *this* OS process's resources. Copying that number to another machine produces a dangling reference to a resource that doesn't exist there. There's nothing to serialize, so you mark it `transient` and re-establish it after reading.
-- **The class itself is re-resolved, not transported.** The stream carries the class *name* and `serialVersionUID`; the reader looks that name up through its **own** classloader (see [java-program-execution.md](java-program-execution.md) — a class's identity is the `(name, loader)` pair, not just the name). If it's absent you get `ClassNotFoundException`; if it's a different version, `InvalidClassException`. One notable exception: **enum constants** are written by name and resolved back to the existing singleton constant, so enum identity *is* preserved — which is why an enum is the most robust way to implement a serializable singleton.
+- **The class itself is re-resolved, not transported.** The stream carries the class *name* and `serialVersionUID`; the reader looks that name up through its **own** classloader (see [java-program-execution](java-program-execution.md) — a class's identity is the `(name, loader)` pair, not just the name). If it's absent you get `ClassNotFoundException`; if it's a different version, `InvalidClassException`. One notable exception: **enum constants** are written by name and resolved back to the existing singleton constant, so enum identity *is* preserved — which is why an enum is the most robust way to implement a serializable singleton.
 
 ### Analogy: plot numbers versus a description
 
@@ -122,26 +122,24 @@ What travels usefully is not the numbers but a description with **internal** ref
 
 `Serializable` is a **marker interface** — no methods at all. It just flags "the JVM may write my fields out."
 
-```java
-class User implements Serializable {
-    private static final long serialVersionUID = 1L;   // always declare this explicitly
-
-    private String name;              // written
-    private int age;                  // written
-    private Address address;          // written — Address must also be Serializable
-    private transient String password;// SKIPPED — comes back null
-    private static String appName;    // SKIPPED — static state belongs to the class, not the instance
+```kotlin
+class User(
+    val name: String,                     // written
+    val age: Int,                         // written
+    val address: Address,                 // written — Address must also be Serializable
+    @Transient var password: String?,     // SKIPPED — comes back null
+) : Serializable {
+    companion object {
+        private const val serialVersionUID = 1L   // always declare this explicitly
+        var appName = "demo"                      // SKIPPED — static state belongs to the class, not the instance
+    }
 }
 
 // write
-try (var out = new ObjectOutputStream(new FileOutputStream("user.ser"))) {
-    out.writeObject(user);
-}
+ObjectOutputStream(FileOutputStream("user.ser")).use { it.writeObject(user) }
 
 // read
-try (var in = new ObjectInputStream(new FileInputStream("user.ser"))) {
-    User u = (User) in.readObject();   // throws ClassNotFoundException if the class is missing
-}
+val u = ObjectInputStream(FileInputStream("user.ser")).use { it.readObject() as User } // ClassNotFoundException if the class is missing
 ```
 
 **What actually goes into the stream:** a magic header and version, then for each object its class name, `serialVersionUID`, field descriptors, and the values of all **non-`static`, non-`transient`** fields — recursively for every object reachable from the root. Shared and cyclic references are handled with **handles**: the second time the same object appears, the stream writes a back-reference instead of duplicating it, so `a.b == b.a` cycles serialize fine and object identity *within one stream* is preserved.
@@ -157,12 +155,15 @@ This surprises everyone, so it's worth seeing the mechanism. `readObject` does *
 
 Three things therefore never run: **your constructors**, your **field initializers**, and your **instance initializer blocks**.
 
-```java
-class User implements Serializable {
-    private List<String> tags = new ArrayList<>();   // NEVER runs during deserialization
-    private final int version;
-    { audit("constructed"); }                        // NEVER runs
-    User(String name) { validate(name); this.version = 1; }   // NEVER runs
+```kotlin
+class User(name: String) : Serializable {
+    private var tags: MutableList<String> = mutableListOf()  // initializer NEVER runs during deserialization
+    private val version: Int
+    init {                                                    // NEVER runs
+        validate(name)
+        audit("constructed")
+        version = 1
+    }
 }
 ```
 
@@ -190,13 +191,13 @@ The rules, in order of application:
 2. **Within one class: primitives first, then object references.** All primitive fields are written as a packed block, then reference fields.
 3. **Within each of those two groups: alphabetically by field name.**
 
-```java
-class User implements Serializable {
-    private String name;      // declared 1st
-    private int age;          // declared 2nd
-    private boolean active;   // declared 3rd
-    private Address address;  // declared 4th
-}
+```kotlin
+class User(
+    private val name: String,      // declared 1st
+    private val age: Int,          // declared 2nd
+    private val active: Boolean,   // declared 3rd
+    private val address: Address,  // declared 4th
+) : Serializable
 // Written as: active, age  (primitives, alphabetical)
 //         then address, name  (references, alphabetical)
 ```
@@ -211,24 +212,24 @@ Two important things follow.
 
 The moment you write a custom `writeObject`, the extra values you emit are a **positional protocol you own**, and `readObject` must mirror it exactly:
 
-```java
-private void writeObject(ObjectOutputStream out) throws IOException {
-    out.defaultWriteObject();     // the canonical block, in spec order
-    out.writeInt(checksum);       // then YOUR data, in YOUR order
-    out.writeUTF(region);
+```kotlin
+private fun writeObject(out: ObjectOutputStream) {
+    out.defaultWriteObject()      // the canonical block, in spec order
+    out.writeInt(checksum)        // then YOUR data, in YOUR order
+    out.writeUTF(region)
 }
-private void readObject(ObjectInputStream in) throws IOException, ClassNotFoundException {
-    in.defaultReadObject();
-    this.checksum = in.readInt(); // must read in the SAME order
-    this.region   = in.readUTF(); // swap these two lines and you get garbage
+private fun readObject(inp: ObjectInputStream) {
+    inp.defaultReadObject()
+    checksum = inp.readInt()      // must read in the SAME order
+    region = inp.readUTF()        // swap these two lines and you get garbage
 }                                 // or StreamCorruptedException / EOFException
 ```
 
 If you want the robustness of name-based access for your own fields too, use the `PutField`/`GetField` API instead of positional reads — it looks fields up **by name** and supplies a default when they're absent, which makes adding a field later a non-event:
 
-```java
-ObjectInputStream.GetField f = in.readFields();
-this.checksum = f.get("checksum", 0);      // name-based, with a default
+```kotlin
+val f = inp.readFields()
+checksum = f.get("checksum", 0)      // name-based, with a default
 ```
 
 Finally, this ordering has **nothing to do with the object's layout in memory** — HotSpot arranges fields for alignment and padding, reorders them freely, and never exposes that layout. Serialization defines its own order precisely so it doesn't inherit any of that variability.
@@ -241,28 +242,28 @@ Roughly what's compatible: adding a field (comes back as default), removing a fi
 
 ### The customization hooks
 
-```java
-// 1. Custom read/write — must be private with these exact signatures
-private void writeObject(ObjectOutputStream out) throws IOException {
-    out.defaultWriteObject();               // write the normal fields first
-    out.writeUTF(encrypt(password));        // then handle the transient one yourself
+```kotlin
+// 1. Custom read/write — must be private with these exact names and parameter types
+private fun writeObject(out: ObjectOutputStream) {
+    out.defaultWriteObject()                // write the normal fields first
+    out.writeUTF(encrypt(password))         // then handle the transient one yourself
 }
-private void readObject(ObjectInputStream in) throws IOException, ClassNotFoundException {
-    in.defaultReadObject();
-    this.password = decrypt(in.readUTF());
-    if (age < 0) throw new InvalidObjectException("age");   // validate — the ctor did NOT run
+private fun readObject(inp: ObjectInputStream) {
+    inp.defaultReadObject()
+    password = decrypt(inp.readUTF())
+    if (age < 0) throw InvalidObjectException("age")   // validate — the ctor did NOT run
 }
 
 // 2. readResolve — swap the deserialized instance for another (protects singletons)
-private Object readResolve() { return INSTANCE; }
+private fun readResolve(): Any = INSTANCE
 
 // 3. writeReplace — serialize a stand-in object instead of this one (the "serialization proxy" pattern)
-private Object writeReplace() { return new UserProxy(this); }
+private fun writeReplace(): Any = UserProxy(this)
 ```
 
 - **`Externalizable`** goes further: you implement `writeExternal`/`readExternal` and control every byte. It requires a **public no-arg constructor** (which *is* called on read, unlike `Serializable`), and you're responsible for the superclass state too.
 - **The serialization proxy pattern** (Effective Java, Item 90) is the safest form: serialize a small private static nested class holding the logical state, and rebuild the real object through its normal constructor in `readResolve()`. Invariants get enforced because the constructor actually runs.
-- **Records** (Java 16+) are the modern good news: a record's serialized form is its state components, and deserialization goes **through the canonical constructor** — so validation runs, and the customization hooks are deliberately ignored. Records can't be attacked the way ordinary `Serializable` classes can.
+- **Records** (Java 16+; in Kotlin, `@JvmRecord data class`) are the modern good news: a record's serialized form is its state components, and deserialization goes **through the canonical constructor** — so validation runs. `writeObject`/`readObject`/`Externalizable` customization is deliberately ignored (`writeReplace`/`readResolve` still apply). That closes the invariant-bypass hole, but a record is still a class on the classpath that a hostile stream may name: records do **not** make deserializing untrusted data safe.
 
 ## Why classes override the default form
 
@@ -284,12 +285,13 @@ This one is a mechanical trap, not a style preference. `ObjectOutputStream.write
 
 With a typical 512 KB–1 MB thread stack, that means a `StackOverflowError` at a few thousand elements — and it happens *mid-write*, leaving a truncated, unreadable stream. `readObject` recurses symmetrically, so even a stream that was written successfully on a big-stack thread can fail to load elsewhere.
 
-```java
+```kotlin
 // Default form: depth = number of elements → StackOverflowError on long chains
-private void writeObject(...) { /* default: writes first, which writes next, which writes next... */ }
+//   (defaultWriteObject writes first, which writes next, which writes next ...)
 
 // Custom form: depth = 1 per element, iterative → no stack growth at all
-for (Node<E> x = first; x != null; x = x.next) s.writeObject(x.item);
+var x = first
+while (x != null) { s.writeObject(x.item); x = x.next }
 ```
 
 This is exactly why `LinkedList` marks `first`/`last` `transient`. It bites user code too: hand-rolled linked lists, parent/child trees serialized through their links, long `Exception.cause` chains, and JPA entity graphs.
@@ -308,14 +310,14 @@ Compare with what actually happened in the JDK: `HashMap` gained treeified bins 
 
 Because deserialization doesn't call a constructor, `readObject` is effectively **another public constructor that accepts arbitrary bytes** — an attacker can hand-edit a stream to produce a state your class believes impossible (a negative balance, an empty required list, a date range that runs backwards). Two defences belong in every custom `readObject`:
 
-```java
-private void readObject(ObjectInputStream in) throws IOException, ClassNotFoundException {
-    in.defaultReadObject();
-    this.items = new ArrayList<>(items);          // defensive COPY of mutable components:
-                                                   // the stream may hold an extra reference to
-                                                   // the original ("stolen reference" attack),
-                                                   // letting the attacker mutate it afterwards
-    if (start.isAfter(end)) throw new InvalidObjectException("start after end");  // re-validate
+```kotlin
+private fun readObject(inp: ObjectInputStream) {
+    inp.defaultReadObject()
+    items = ArrayList(items)                 // defensive COPY of mutable components:
+                                             // the stream may hold an extra reference to
+                                             // the original ("stolen reference" attack),
+                                             // letting the attacker mutate it afterwards
+    if (start.isAfter(end)) throw InvalidObjectException("start after end")  // re-validate
 }
 ```
 
@@ -323,14 +325,16 @@ private void readObject(ObjectInputStream in) throws IOException, ClassNotFoundE
 
 Beyond `transient`, you can decouple the serialized form from your actual fields entirely:
 
-```java
-private static final ObjectStreamField[] serialPersistentFields = {
-    new ObjectStreamField("size", int.class),     // the wire contract, independent of real fields
-};
-private void writeObject(ObjectOutputStream out) throws IOException {
-    ObjectOutputStream.PutField f = out.putFields();
-    f.put("size", computeSize());                 // fill the declared form however you like
-    out.writeFields();
+```kotlin
+companion object {
+    @JvmStatic private val serialPersistentFields = arrayOf(
+        ObjectStreamField("size", Int::class.javaPrimitiveType),   // the wire contract, independent of real fields
+    )
+}
+private fun writeObject(out: ObjectOutputStream) {
+    val f = out.putFields()
+    f.put("size", computeSize())                  // fill the declared form however you like
+    out.writeFields()
 }
 ```
 
@@ -347,13 +351,19 @@ Now the class's internals can change freely; only the declared names are promise
 
 ## Why it's discouraged
 
-**1. Security — this is the big one.** Deserializing untrusted data is remote code execution waiting to happen. Because `readObject` runs *before* you can inspect anything, and because it constructs arbitrary classes found on the classpath, an attacker can craft a stream that chains together existing library classes ("**gadget chains**") into arbitrary command execution. Apache Commons Collections was the famous carrier; `ysoserial` turns this into a point-and-click exercise. The rule is absolute: **never deserialize data you don't control.** If you must, use an allowlist filter:
+**1. Security — this is the big one.** Deserializing untrusted data is remote code execution waiting to happen. Because `readObject` runs *before* you can inspect anything, and because it constructs arbitrary classes found on the classpath, an attacker can craft a stream that chains together existing library classes ("**gadget chains**") into arbitrary command execution. Apache Commons Collections was the famous carrier; `ysoserial` turns this into a point-and-click exercise. The rule is absolute: **never deserialize data you don't control.** If you must, use an allowlist filter. Note the order of events: `readObject` starts constructing the classes named in the stream *before* your code gets the result back, so a gadget chain has already run by the time `as User` (the cast) could reject it:
 
-```java
-// JEP 290 (Java 9+): reject everything except known-safe classes
-var filter = ObjectInputFilter.Config.createFilter("com.myapp.dto.*;java.base/*;!*");
-in.setObjectInputFilter(filter);        // or the -Djdk.serialFilter system property
+```kotlin
+// JEP 290 (Java 9, backported to 8u121): allow only known-safe classes, reject everything else.
+// Patterns are checked in order and the first match decides; classes that match NO pattern are
+// UNDECIDED, which counts as allowed — so the trailing "!*" is what makes this an allowlist.
+val filter = ObjectInputFilter.Config.createFilter(
+    "com.myapp.dto.*;java.util.ArrayList;java.lang.String;java.lang.Number;maxdepth=10;maxbytes=100000;!*"
+)
+inp.objectInputFilter = filter          // per stream; or the -Djdk.serialFilter system property for the whole JVM
 ```
+
+Since Java 17 (JEP 415) you can also install a JVM-wide **filter factory** (`ObjectInputFilter.Config.setSerialFilterFactory`) to pick a filter per call context, and `ObjectInputFilter.allowFilter` / `rejectFilter` build allow- and reject-lists without the pattern syntax. Note that the filter runs while the stream is still being read, class by class, so a hostile class is refused before it is instantiated — but only if the filter is installed *before* `readObject` is called.
 
 **2. It breaks encapsulation.** Your private fields *are* the wire format. Rename a field and you break compatibility with data written by the old version — the serialized form becomes a permanent public API you never intended to publish.
 
@@ -371,7 +381,8 @@ in.setObjectInputFilter(filter);        // or the -Djdk.serialFilter system prop
 | **Protocol Buffers / Thrift** | Binary, schema-first (`.proto`) | Service-to-service RPC (gRPC), strict versioned contracts | Requires a schema and codegen; not human-readable |
 | **Avro** | Binary, schema travels with or beside data | Kafka topics, data lakes, schema-registry setups | Schema management overhead |
 | **MessagePack / CBOR** | Binary JSON-ish | Compact wire format keeping JSON's flexibility | Less tooling than JSON or protobuf |
-| **Kryo / FST** | Binary, JVM-only | Fast internal caching, Spark-style shuffles | Java-only; version-fragile; same untrusted-data caveats |
+| **kotlinx.serialization** | Compile-time generated serializers; JSON, protobuf or CBOR formats | Kotlin services and Kotlin Multiplatform; no reflection, so no classpath gadgets | Kotlin-only, needs the compiler plugin and `@Serializable` on every type; polymorphism needs an explicit sealed hierarchy or registered subclasses |
+| **Kryo / FST** | Binary, JVM-only | Fast internal caching, Spark-style shuffles | Java-only; version-fragile; same untrusted-data caveats (Kryo's class registration is the filter) |
 | **Java `Serializable`** | Binary, JVM-only, class-coupled | Legacy interop only | Security, versioning, and coupling problems above |
 
 Practical default: **JSON for anything external or human-facing, protobuf/Avro when you need compactness and a strict schema, and records + Jackson for DTOs inside a Spring app.**
@@ -383,12 +394,15 @@ Both are "serialization" in the same object-to-bytes sense, so the reasonable qu
 - **JDK serialization encodes the object.** Exact class identity, private fields regardless of access, and the shape of the graph. Its goal is to reconstruct *that class* with *that internal state*.
 - **Jackson encodes the data.** It walks properties (getters, or fields if configured) and emits a document. Its goal is to describe the *logical content*, which is why reading it back requires you to name the target type: `mapper.readValue(json, User.class)`.
 
-```java
+```kotlin
 // JDK: no type argument needed — the class name is inside the bytes
-User u = (User) in.readObject();
+val u = inp.readObject() as User
 
 // Jackson: YOU supply the type; the JSON is just a document
-User u = mapper.readValue(json, User.class);
+val u2 = mapper.readValue(json, User::class.java)   // or mapper.readValue<User>(json) with jackson-module-kotlin
+
+// kotlinx.serialization: also you supply the type, and the serializer is generated at compile time
+val u3 = Json.decodeFromString<User>(json)
 ```
 
 That difference cascades into everything else:
@@ -403,7 +417,7 @@ That difference cascades into everything else:
 | **Hiding a field** | `transient` | `@JsonIgnore` — **`transient` is not reliably honoured**; a `transient` field with a public getter still gets serialized |
 | **Readable / debuggable** | Opaque binary | Text you can `curl`, grep, diff, and paste into a bug report |
 | **Cross-language** | Java only | Any language |
-| **Schema evolution** | `serialVersionUID` + strict field-compatibility rules | Tolerant: unknown fields can be ignored (`FAIL_ON_UNKNOWN_PROPERTIES=false`), missing ones default |
+| **Schema evolution** | `serialVersionUID` + strict field-compatibility rules | Tolerant once configured: plain Jackson fails on unknown properties by default, Spring Boot turns `FAIL_ON_UNKNOWN_PROPERTIES` off; missing ones take the constructor default (a Kotlin default parameter, for instance) |
 | **Untrusted input** | Instantiates arbitrary classpath classes → gadget-chain RCE | Instantiates only the type you asked for — **unless** you enable polymorphic default typing, which has produced a long line of CVEs |
 | **Size / speed** | Compact-ish but carries class metadata | Larger (text), compresses well, and Jackson is fast; binary variants (Smile, CBOR) drop the size gap |
 
@@ -411,12 +425,12 @@ The security line is the one worth internalising: Jackson is safer **not** becau
 
 Two practical consequences of the graph-vs-tree row, since they're the bugs people actually hit:
 
-```java
-class Order { List<Item> items; }
-class Item  { Order order; }        // bidirectional JPA-style relationship
+```kotlin
+class Order(val items: MutableList<Item> = mutableListOf())
+class Item(var order: Order? = null)    // bidirectional JPA-style relationship
 
 // JDK serialization: fine — the cycle becomes a back-reference handle
-// Jackson: StackOverflowError / JsonMappingException until you annotate:
+// Jackson: JsonMappingException (infinite recursion, StackOverflowError) until you annotate:
 //   @JsonManagedReference on items, @JsonBackReference on order (or @JsonIdentityInfo)
 ```
 
@@ -427,6 +441,8 @@ And if the same `Address` instance is referenced by two `User`s, JDK serializati
 ## Do different collections serialize differently? (`ArrayList` vs `LinkedList`)
 
 Both implement `Serializable`, and both **deliberately refuse to serialize their internal representation**. Each declares its guts `transient` and supplies a custom `writeObject`/`readObject` that writes only the *logical* content: the element count, then the elements in order.
+
+The snippets below are abbreviated **JDK source, quoted in Java on purpose** (it is the JDK's own code, not code you would write):
 
 ```java
 // java.util.ArrayList
@@ -502,15 +518,15 @@ Even if you never call `writeObject` yourself:
 
 ## Decision checklist: how should this object cross a boundary?
 
-| Question | Option A | Real-life example (A) | Option B | Real-life example (B) |
+| Question | If yes | Real-life example (yes) | If no | Real-life example (no) |
 |---|---|---|---|---|
-| Does a **non-Java** consumer read it? | JSON or protobuf | A React app or a Python job consuming your API | Java serialization is a dead end | N/A |
-| Is the data from an **untrusted source**? | JSON/protobuf into a DTO — parsers don't instantiate arbitrary classes | A public webhook payload | Java serialization only behind a strict `ObjectInputFilter` | An internal RMI call between two services you own |
+| Does a **non-Java** consumer read it? | JSON or protobuf | A React app or a Python job consuming your API | JSON is still the default; Java serialization only if something forces it | Two Spring services you own sharing a cache: JSON or Kryo is still the better pick |
+| Is the data from an **untrusted source**? | JSON/protobuf into a known DTO type; never Java serialization — parsers into a fixed type don't instantiate arbitrary classes | A public webhook payload | Java serialization is tolerable, but only behind a strict `ObjectInputFilter` allowlist | An internal RMI call between two services you own |
 | Do you need a **strict, versioned contract**? | Protobuf/Avro with a schema registry | Kafka events shared across teams | JSON with tolerant readers | An internal API where fields are added often |
-| Is it a **short-lived internal cache** where speed dominates? | Kryo or protobuf | Spark shuffle data; a hot Redis cache of computed values | JSON, when debuggability matters more | Cached API responses you want to `GET` and eyeball in Redis |
-| Must it survive **class evolution over years**? | A schema-based format with explicit field numbers | Event-sourced data replayed from 2019 | Java serialization — brittle by construction | Never, for long-lived data |
-| Are you **forced** into `Serializable` by a framework? | Implement it, but keep the class a thin DTO with an explicit `serialVersionUID` | Session attributes in a clustered Tomcat | Use the serialization-proxy pattern for anything with invariants | A value object with validation rules to preserve |
-| Is it a **record / immutable value**? | Records serialize via the canonical constructor — validation still runs | A `record Money(BigDecimal amount, Currency ccy)` | A mutable class needs `readObject` validation by hand | A legacy JavaBean with setters |
+| Is it a **short-lived internal cache** where raw speed beats debuggability? | Kryo or protobuf | Spark shuffle data; a hot Redis cache of computed values | JSON, so you can read it | Cached API responses you want to `GET` and eyeball in Redis |
+| Must it survive **class evolution over years**? | A schema-based format with explicit field numbers | Event-sourced data replayed from 2019 | Java serialization's brittleness is tolerable because the data is discarded soon | A session stored for 30 minutes in a clustered Tomcat |
+| Are you **forced** into `Serializable` by a framework? | Keep the class a thin DTO with an explicit `serialVersionUID`; use the serialization-proxy pattern if it has invariants | Session attributes in a clustered Tomcat; a value object with validation rules | Pick a format from the rows above | The payload of a new REST endpoint |
+| Is it a **record / immutable value**? | Records serialize via the canonical constructor, so validation still runs | A `record Money(BigDecimal amount, Currency ccy)` | A mutable class needs `readObject` validation by hand | A legacy JavaBean with setters |
 
 ## Key takeaways
 
@@ -524,8 +540,8 @@ Even if you never call `writeObject` yourself:
 
 ## See also
 
-- [java-concurrency.md](java-concurrency.md) — the *other* meaning of "serialize": forcing operations to run one at a time.
-- [java-memory-management.md](java-memory-management.md) — why an in-memory object graph of references can't simply be written to disk.
-- [../general/zip-file-format.md](../general/zip-file-format.md) — another binary container format, read end to end.
-- [../system-design/message-queue-vs-pubsub.md](../system-design/message-queue-vs-pubsub.md) — where the wire-format choice actually bites: events shared between services.
-- [../spring-boot/spring-request-lifecycle.md](../spring-boot/spring-request-lifecycle.md) — `HttpMessageConverter`/Jackson doing JSON serialization on every request.
+- [java-concurrency](java-concurrency.md) — the *other* meaning of "serialize": forcing operations to run one at a time.
+- [java-memory-management](java-memory-management.md) — why an in-memory object graph of references can't simply be written to disk.
+- [zip-file-format](../general/zip-file-format.md) — another binary container format, read end to end.
+- [message-queue-vs-pubsub](../system-design/message-queue-vs-pubsub.md) — where the wire-format choice actually bites: events shared between services.
+- [spring-request-lifecycle](../spring-boot/spring-request-lifecycle.md) — `HttpMessageConverter`/Jackson doing JSON serialization on every request.

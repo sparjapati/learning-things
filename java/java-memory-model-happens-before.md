@@ -5,15 +5,15 @@
 >
 > *Which is exactly why happens-before lives in the Java Language Specification: only the language can define what one thread is allowed to see of another.*
 
-This is the deep version of the happens-before summary in [java-concurrency.md](java-concurrency.md), which covers the practical tools (`synchronized`, `volatile`, atomics, locks, virtual threads). Read this one when you want to know *why* those tools work and how to reason about code that has neither.
+This is the deep version of the happens-before summary in [java-concurrency](java-concurrency.md), which covers the practical tools (`synchronized`, `volatile`, atomics, locks, virtual threads). Read this one when you want to know *why* those tools work and how to reason about code that has neither.
 
 ## Why a memory model has to exist
 
 You write this:
 
-```java
-a = 1;
-b = 2;
+```kotlin
+a = 1
+b = 2
 ```
 
 Between your source and the CPU actually storing those values, four separate layers are free to rearrange things:
@@ -29,12 +29,12 @@ Those rules are the **Java Memory Model (JMM)**, rewritten in Java 5 by JSR-133,
 
 ### The example that shows the problem
 
-```java
-// shared: int x = 0, y = 0;
+```kotlin
+// shared: var x = 0, var y = 0
 
 // Thread 1          // Thread 2
-x = 1;               y = 1;
-r1 = y;              r2 = x;
+x = 1                y = 1
+r1 = y               r2 = x
 ```
 
 Intuitively `r1 == 0 && r2 == 0` looks impossible — one of the writes must come first. **It's legal and it happens on real hardware.** Each thread's two statements are independent, so either layer may reorder them, and neither write is required to be visible to the other thread. There is no happens-before edge anywhere in this code, so the JMM offers no guarantee at all.
@@ -49,16 +49,16 @@ A write can be complete, finished, and permanent from the writing thread's point
 
 1. **Register/JIT caching** — the compiler may keep a field in a CPU register for the duration of a loop and never re-read memory. This is the dominant cause in practice, and it's why the bug appears only after the JIT compiles the method (often thousands of iterations in).
 2. **Store buffers** — a core's write goes into its own store buffer first. It's visible to that core immediately, and to other cores only when it drains.
-3. **Per-core caches** — the line holding your field may be exclusive to one core's cache.
+3. **Per-core caches** — the line holding your field may be exclusive to one core's cache. (On cache-coherent hardware the caches themselves rarely hide a write for long; registers and store buffers are the bigger culprits. The JMM is written so it doesn't depend on which layer is responsible.)
 
-```java
-private boolean stopped;                  // NOT volatile
+```kotlin
+private var stopped = false               // NOT @Volatile
 
 // Thread 1
-while (!stopped) { work(); }               // may spin forever
+while (!stopped) { work() }                // may spin forever
 
 // Thread 2
-stopped = true;                            // "finished" — but thread 1 may never see it
+stopped = true                             // "finished" — but thread 1 may never see it
 ```
 
 The critical nuance: the JMM does **not** promise "the write becomes visible eventually." Without an edge there is **no bound at all** — not one nanosecond, not one hour. Reasoning about a *duration* here is the mistake; the question is only whether an edge exists.
@@ -75,9 +75,9 @@ Even when writes do become visible, the order in which another thread observes t
 2. **Out-of-order and speculative execution** in the CPU.
 3. **Store buffers draining out of order**, and loads being satisfied early.
 
-```java
+```kotlin
 // Thread 1                    // Thread 2
-config = new Config();         if (config != null) {
+config = Config()              if (config != null) {
                                //  may see a NON-NULL reference whose
                                //  fields are still uninitialized
                                }
@@ -152,21 +152,21 @@ Plus one special mechanism that isn't quite an edge:
 
 Because the edge publishes *everything*, you can write plain non-volatile fields and then publish them all with **one** synchronization action:
 
-```java
+```kotlin
 class Config {
-    private int retries;                  // plain fields — no volatile
-    private String url;
-    private volatile boolean ready;       // the ONE synchronization point
+    private var retries = 0               // plain fields — no @Volatile
+    private var url = ""
+    @Volatile private var ready = false   // the ONE synchronization point
 
-    void init() {
-        retries = 3;                      // (1)
-        url = "https://api";              // (2)
-        ready = true;                     // (3) volatile write — publishes (1) and (2)
+    fun init() {
+        retries = 3                       // (1)
+        url = "https://api"               // (2)
+        ready = true                      // (3) volatile write — publishes (1) and (2)
     }
 
-    void use() {
+    fun use() {
         if (ready) {                      // (4) volatile read
-            System.out.println(url);      // guaranteed to see (2), by transitivity:
+            println(url)                  // guaranteed to see (2), by transitivity:
         }                                 // (1),(2) hb (3) hb (4) hb this read
     }
 }
@@ -193,10 +193,10 @@ The JMM's central guarantee: **if your program has no data races, it behaves as 
 
 If you *do* have a data race, you get no bounds at all. Not "you might read a stale value" — the code is simply outside the spec, and the JIT is entitled to do things like hoist your field read out of the loop entirely:
 
-```java
-private boolean stopped;                  // NOT volatile
-public void run() {
-    while (!stopped) { work(); }           // JIT may legally hoist to: if (!stopped) while(true) work();
+```kotlin
+private var stopped = false               // NOT @Volatile
+fun run() {
+    while (!stopped) { work() }            // JIT may legally hoist to: if (!stopped) while (true) work()
 }
 ```
 
@@ -206,39 +206,39 @@ Two things the JMM does still guarantee even for racy code: no **out-of-thin-air
 
 ## Safe publication: the four correct idioms
 
-"Publication" = making a newly built object visible to other threads. There are exactly four safe ways:
+"Publication" = making a newly built object visible to other threads. There are four core safe ways (plus the library handoffs listed above, such as `BlockingQueue.put`→`take` or `submit`, which are built from these):
 
-```java
+```kotlin
 // 1. Static initializer — the class-init lock does the work. Simplest correct lazy init.
-class Holder {
-    private static class Lazy { static final Config INSTANCE = new Config(); }
-    static Config get() { return Lazy.INSTANCE; }   // initialized on first use, thread-safe, no locking
+//    A Kotlin `object` is initialized exactly like this: on first use, thread-safe, no locking in your code.
+object Holder {
+    val instance: Config = Config()         // initialized on first access of Holder
 }
 
 // 2. volatile field (or AtomicReference)
-private volatile Config config;
+@Volatile private var config: Config? = null
 
-// 3. final field, set in a constructor whose `this` never escapes
-private final Map<String, String> data;          // immutable object → publish anywhere freely
+// 3. final field (Kotlin `val`), set in a constructor whose `this` never escapes
+class Registry(private val data: Map<String, String>)   // immutable object → publish anywhere freely
 
 // 4. Guarded by a lock — write and read both inside the same monitor
-synchronized void set(Config c) { this.config = c; }
-synchronized Config get()      { return config; }
+@Synchronized fun set(c: Config) { config = c }
+@Synchronized fun get(): Config? = config
 ```
 
 And the classic broken version, plus why:
 
-```java
-// BROKEN without volatile
-private Config config;
-Config get() {
+```kotlin
+// BROKEN without @Volatile
+private var config: Config? = null
+fun get(): Config {
     if (config == null) {
-        synchronized (this) {
-            if (config == null) config = new Config();   // (a) allocate  (b) run ctor  (c) assign ref
+        synchronized(this) {
+            if (config == null) config = Config()   // (a) allocate  (b) run ctor  (c) assign ref
         }
     }
-    return config;   // another thread can see the ref from (c) before (b) finished →
-}                    // a non-null reference to a half-initialized object
+    return config!!   // another thread can see the ref from (c) before (b) finished →
+}                     // a non-null reference to a half-initialized object
 ```
 
 The `synchronized` block is not enough because the *reader* on the fast path never acquires the monitor, so there's no edge. Marking `config` `volatile` supplies one.
@@ -285,11 +285,11 @@ The `synchronized` block is not enough because the *reader* on the fast path nev
 - **Both** sides need the edge — a synchronized writer with an unsynchronized reader is still a data race.
 - Data-race-free programs behave as if sequentially consistent; racy programs have *no* guarantees, and the classic symptom is a hoisted flag check that loops forever.
 - Non-`volatile` `long`/`double` may be read as two halves — the one place Java allows tearing.
-- Safe publication has exactly four correct forms: static-holder/class-init, `volatile`/`AtomicReference`, `final` with no escaping `this`, or a lock on both sides.
+- Safe publication has four core correct forms: static-holder/class-init, `volatile`/`AtomicReference`, `final` with no escaping `this`, or a lock on both sides.
 
 ## See also
 
-- [java-concurrency.md](java-concurrency.md) — the practical toolbox built on these rules: `synchronized`, `volatile`, atomics, locks, concurrent collections, executors, virtual threads.
-- [java-memory-management.md](java-memory-management.md) — per-thread stacks vs the shared heap, the physical reason visibility is a problem.
-- [java-program-execution.md](java-program-execution.md) — the JIT (C1/C2) whose optimizations these rules constrain, and the class loading/initialization that provides one of the edges.
-- [../system-design/redis-single-threaded.md](../system-design/redis-single-threaded.md) — sidestepping all of it by having exactly one thread.
+- [java-concurrency](java-concurrency.md) — the practical toolbox built on these rules: `synchronized`, `volatile`, atomics, locks, concurrent collections, executors, virtual threads.
+- [java-memory-management](java-memory-management.md) — per-thread stacks vs the shared heap, the physical reason visibility is a problem.
+- [java-program-execution](java-program-execution.md) — the JIT (C1/C2) whose optimizations these rules constrain, and the class loading/initialization that provides one of the edges.
+- [redis-single-threaded](../system-design/redis-single-threaded.md) — sidestepping all of it by having exactly one thread.
