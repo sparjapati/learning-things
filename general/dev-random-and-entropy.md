@@ -56,6 +56,8 @@ Since **Linux 5.6 (2020)**, the kernel reflects this: `/dev/random` blocks *only
 | `/dev/urandom` | "Weaker, pseudo-random" | Identical output once seeded; its **only** flaw is answering *before* seeding |
 | Entropy | Consumed by each read | Needed once, to seed. Not consumed afterwards |
 
+**How long is "before seeding"?** On a modern kernel (5.18+), the pool is credited from CPU `RDSEED`/`RDRAND` (where the kernel is configured to trust them), interrupt and storage timing, and a CPU timing-jitter fallback, so on ordinary hardware the generator is ready within about a second of boot. It is only slow where almost none of those exist: a minimal VM without `virtio-rng`, or an embedded board with no hardware RNG and nothing happening on first boot.
+
 **So what is the real danger?** Not depletion — it's reading **too early**. `/dev/urandom` will happily return bytes before the CSPRNG is seeded, and those bytes may be predictable. This is not hypothetical: the 2012 *Mining Your Ps and Qs* study found thousands of internet-facing devices with factorable RSA keys, because embedded devices generated SSH/TLS keys on first boot before any entropy existed.
 
 ## What to actually use
@@ -145,10 +147,10 @@ On kernels since 5.18 `entropy_avail` sits at 256 once initialised and stays the
 | Alerting on low `entropy_avail` | Chasing a metric that is meaningless on modern kernels |
 | Using `kotlin.random.Random` or `java.util.Random` for tokens | Predictable session IDs and reset links — a real, exploitable vulnerability |
 | Calling `SecureRandom.getInstanceStrong()` for ordinary tokens | Startup hangs; it's meant for long-lived key *seeds*, not general use |
-| Seeding a `SecureRandom` with `System.currentTimeMillis()` | Destroys its unpredictability — the seed space becomes tiny and guessable |
+| Seeding a `SecureRandom` with `System.currentTimeMillis()` (e.g. `SecureRandom.getInstance("SHA1PRNG")` then `setSeed`) | The generator becomes a deterministic function of a tiny, guessable seed space (the default `NativePRNG` only *adds* a supplied seed to kernel entropy, but the pattern is still wrong) |
 | Constructing a `new SecureRandom()` per request | Wasteful; it's thread-safe, so share one instance |
 | Generating keys on an embedded device's first boot | The *Ps and Qs* failure — no entropy exists yet |
-| Cloning a VM image after first boot | Clones can resume with identical RNG state and produce identical "random" values |
+| Cloning or snapshot-restoring a VM after first boot | Clones can resume with identical RNG state and produce identical "random" values; kernels since 5.18 reseed when the hypervisor exposes a VM generation ID (`vmgenid`), but older kernels or hypervisors without it do not |
 | Assuming containers need their own entropy | They share the host kernel's CSPRNG |
 
 ## Key takeaways

@@ -177,9 +177,9 @@ Requirements:
 |---|---|---|
 | XFS | Yes | Requires `reflink=1` (default in modern `mkfs.xfs`). |
 | Btrfs | Yes | CoW by design; also subvolume snapshots. |
-| bcachefs | Yes | |
+| bcachefs | Yes | Removed from the mainline kernel in 6.18; now an out-of-tree (DKMS) module. |
 | OCFS2 | Yes | |
-| ZFS (OpenZFS) | Partial | Block cloning since 2.2; disabled by default in some releases after an early data-corruption bug. |
+| ZFS (OpenZFS) | Partial | File-level block cloning since 2.2; disabled by default in some releases after an early data-corruption bug. Dataset-level `zfs snapshot` + `zfs clone` has always shared blocks copy-on-write and is the usual route for database seeding. |
 | ext4 | No | `--reflink=always` fails; `--reflink=auto` does a full copy. |
 | NFS 4.2 | If server FS supports it | Server-side clone. |
 
@@ -198,6 +198,7 @@ LVM thin snapshots, ZFS snapshots, Btrfs subvolume snapshots and cloud disk snap
 
 ## 6. Common mistakes
 
+- **Ignoring fragmentation on write-heavy files.** A busy InnoDB file on a CoW file system gets its blocks scattered as every write allocates elsewhere; a long-lived clone can read slower than a plain copy. Re-clone, or defragment, rather than letting a devbox age forever.
 - **Assuming the clone is a backup.** It shares blocks with the snapshot on the same volume; losing the volume loses both.
 - **Cloning across file systems.** `cp --reflink=auto` will silently do a full copy — the job "works" but takes an hour and fills the disk.
 - **Deleting live data before validating the source.** Validate first, swap after.

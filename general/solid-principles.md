@@ -110,6 +110,8 @@ class PaymentFees(processors: List<PaymentProcessor>) {
 
 With Spring, injecting `List<PaymentProcessor>` means adding a `@Component` is the *entire* change.
 
+**Real-life analogy:** a power strip with a standard socket (**the `PaymentProcessor` interface**). A new gadget (**a new payment provider**) just brings a plug that fits (**a new class implementing the interface**); nobody rewires the wall (**the existing, tested checkout code stays untouched**). The `when` version is a house where every new gadget means opening the wall and splicing wires into each room's circuit (**editing the switch in every place that branches on the type**).
+
 ### The Kotlin twist worth knowing
 
 OCP is usually taught as "polymorphism good, `when` bad". That's too simple, and Kotlin makes the real trade-off explicit. It's the **expression problem**: you can have easy new *variants* or easy new *operations*, not both.
@@ -177,6 +179,8 @@ class AuditedOrderRepository(private val delegate: OrderRepository) : OrderRepos
 
 The signature is identical, so it compiles and the tests (which run inside a request) pass. Then a nightly batch job — written against `OrderRepository`, correct against the base contract, unchanged for two years — starts throwing `IllegalStateException`, because there's no logged-in user in a scheduler thread. **The subtype demanded something its parent never required.**
 
+**Real-life analogy:** a hire-car firm promises "any car on the lot works for your trip" (**the base type's contract**). Handing you a car that only starts with a special key card you never received (**a subtype with a strengthened precondition**) is a different promise, even though it looks like a car (**the signature is identical, so it compiles**). Every customer who rented on the old promise (**every caller written against the parent**) is now stranded, not the one who happened to hold a key card (**the request-thread tests that passed**).
+
 The fix is to make the requirement part of the contract instead of a hidden precondition:
 
 ```kotlin
@@ -193,7 +197,7 @@ val fixed = java.util.Arrays.asList(1, 2, 3)
 fixed.add(4)     // compiles fine — throws UnsupportedOperationException at runtime
 ```
 
-`Arrays.asList` returns something typed `List` that isn't fully a `List`. Same for `Collections.unmodifiableList`. **Kotlin's `List` / `MutableList` split exists precisely to fix this** — the *type* tells you whether mutation is part of the contract, so the violation becomes a compile error instead of a runtime surprise. It's a language-level LSP fix, and a good illustration that the principle is about contracts rather than syntax.
+`Arrays.asList` returns something typed `List` that isn't fully a `List`. Same for `Collections.unmodifiableList`. **Kotlin's `List` / `MutableList` split addresses exactly this** — the *type* tells you whether mutation is part of the contract, so calling `add` on a `List` is a compile error instead of a runtime surprise. (Note `List` is a read-only *view*, not a guarantee of immutability: another reference may still be a `MutableList` over the same data.) It's a language-level LSP fix, and a good illustration that the principle is about contracts rather than syntax.
 
 ### Common mistake
 
