@@ -1,0 +1,25 @@
+---
+name: eraser-diagrams
+description: How to create, export, classify, sync and style concept-note diagrams on Eraser.io via the eraser MCP for this learning-things repo. Use whenever adding, updating or migrating a diagram or image in a note.
+---
+
+# Eraser diagrams for learning-things notes
+
+Diagrams or example images that help explain a concept go in that concept file's category `images/` folder.
+
+- **All diagrams are created on Eraser.io via the `eraser` MCP, never by any other/manual method.** All of them live inside a **single Eraser file named `learning-things-project`** (fileId `JLgRjFjapzOnrAqixpQO`) — the account's plan has a hard file-count limit, so new diagrams are added *into* this one file (`targetFileId`/`fileId: JLgRjFjapzOnrAqixpQO`), never as a separate new file per concept.
+- **The account's free AI-generation credits are exhausted** — `create_diagram` and `update_diagram` (both AI-based) will fail with an AI-credits error until the plan is upgraded or credits reset. Until then, use **`manually_create_diagram`** (writes hand-written DSL verbatim, no AI credits used) targeting `fileId: JLgRjFjapzOnrAqixpQO`. Write the DSL yourself following the patterns already in that file (grouped nodes `Name [color: ..., icon: ...] { ... }`, connections `A > B: label`, sequence-diagram constructs like `activate`/`alt {} else {}`/`opt {}`). Check periodically whether AI credits/`create_diagram` have come back before defaulting to hand-written DSL.
+- Export each diagram (`export_diagram`, PNG, using its `fileId`/`diagramId`) into the category's `images/` folder and embed the PNG in the concept file.
+- **After exporting, classify the diagram before deciding whether to keep its Eraser source around:**
+  - **Complex, multi-path diagram** (distinct branches/paths — e.g. a forward path + return path + exception path, or several interacting participants with real branching) → keep it in the shared Eraser file, and link the editable diagram URL (`https://app.eraser.io/workspace/JLgRjFjapzOnrAqixpQO?diagram=<diagramId>&layout=canvas`) right below the embedded image. Example: `spring-boot/spring-request-lifecycle.md`'s Request Lifecycle diagram (3 distinct paths, ~25 nodes) — worth having a live, editable canvas for.
+  - **Simple diagram** (a single linear flow, or a 2-way side-by-side comparison, roughly ≤10 nodes, no real branching) → delete it from the shared Eraser file (`delete_diagram`) right after exporting. Do not include an editable-diagram link in the concept file — only the embedded PNG. This is the default for most diagrams; when in doubt, treat it as simple.
+- **Keep a diagram in sync whenever the underlying concept/flow changes**:
+  - Complex (kept) diagrams — update the existing diagram in place (`update_diagram` if AI credits are available, otherwise re-submit the full DSL via `manually_create_diagram` using the same `diagramId`'s file), then re-export and overwrite the PNG.
+  - Simple (deleted) diagrams — recreate the diagram from scratch in the shared Eraser file, re-export, overwrite the same PNG file in `images/`, then delete it again.
+- **Pre-existing manually-created images** (not sourced from Eraser) are being migrated to Eraser-created equivalents one at a time, not in bulk — replace one image (create the diagram in `learning-things-project`, export, overwrite the file, update the embed, then classify and keep/delete the Eraser source per the rule above) fully before moving to the next, so each replacement can be checked. Skip migrating an image if it's not actually a diagram (e.g. a rendered example artifact like a sample QR code image, which Eraser can't generate) — leave those as-is.
+- **Diagrams should look polished, not just be functionally correct** — a cluttered or barely-legible diagram defeats the point of having one:
+  - Prefer `create_diagram` (AI-generated) over hand-written `manually_create_diagram` DSL whenever AI credits are available — its auto-layout, spacing, and icon choices consistently look cleaner than hand-written DSL. Only fall back to manual DSL while credits are exhausted, and switch back once they return.
+  - Use consistent, meaningful color coding across diagrams: green for success/happy path, red for failure/error/rollback, blue for a neutral primary flow, orange/purple for a distinct third participant or side path. Give every node a relevant icon (`icon: server`, `icon: database`, `icon: shield`, etc.) — never leave nodes generic/undifferentiated.
+  - Group related nodes into a labeled, colored container (`Group Name [color: ..., icon: ...] { ... }`) rather than a flat, ungrouped list of boxes, so the diagram's structure is visible at a glance.
+  - Keep labels short; use `\n` to wrap a longer label onto multiple lines rather than letting one long line force an oversized box.
+  - After exporting, actually view the PNG (via the Read tool) before embedding it — check for clipped/overlapping text or edges running off-canvas (a known risk with hand-written DSL, less so with AI-generated layout). Adjust and re-export if something's illegible, rather than embedding a diagram that hasn't been visually checked.
